@@ -44,7 +44,19 @@ export interface Day {
 export interface Trip {
   id: string;
   name: string;
+  destination?: string;
+  coverTone?: 'amber' | 'teal' | 'rose' | 'slate';
   days: Day[];
   expenses: Expense[];
   tickets: Ticket[];
+  createdAt: string;
+  updatedAt: string;
 }
+
+export interface AppData {
+  trips: Trip[];
+  activeTripId: string | null;
+  theme: 'dark' | 'light';
+}
+
+export type Tab = 'timeline' | 'tickets' | 'expenses';

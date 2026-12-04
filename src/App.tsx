@@ -1,13 +1,50 @@
-import { useState, useEffect } from 'react';
-import { Plus, Calendar, Ticket as TicketIcon, DollarSign, MapPin, Clock, ExternalLink, ChevronRight, ChevronDown, Trash2 } from 'lucide-react';
-import { Trip, Day, Place, Attraction, Expense, Ticket } from './types';
-import { saveTrip, loadTrip } from './storage';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  Calendar,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  DollarSign,
+  ExternalLink,
+  MapPin,
+  Moon,
+  Plus,
+  Sun,
+  Ticket as TicketIcon,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { Attraction, Day, Expense, Place, Tab, Ticket, Trip } from './types';
+import { loadAppData, saveAppData } from './storage';
+import { createEmptyTrip, createParisTrip } from './data/parisTrip';
+import { isSafeLocationUrl, sanitizeLocationUrl } from './utils/url';
 
-function App() {
-  const [trip, setTrip] = useState<Trip | null>(null);
-  const [activeTab, setActiveTab] = useState<'timeline' | 'tickets' | 'expenses'>('timeline');
+type View = 'home' | 'trip';
+
+const toneGradients: Record<NonNullable<Trip['coverTone']>, string> = {
+  amber: 'from-amber-500/30 via-orange-400/10 to-transparent',
+  teal: 'from-teal-400/30 via-cyan-500/10 to-transparent',
+  rose: 'from-rose-400/30 via-fuchsia-500/10 to-transparent',
+  slate: 'from-slate-300/25 via-blue-400/10 to-transparent',
+};
+
+function uid() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+}
+
+export default function App() {
+  const [trips, setTrips] = useState<Trip[]>([]);
+  const [activeTripId, setActiveTripId] = useState<string | null>(null);
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [view, setView] = useState<View>('home');
+  const [tab, setTab] = useState<Tab>('timeline');
+  const [ready, setReady] = useState(false);
+
   const [expandedDays, setExpandedDays] = useState<Set<string>>(new Set());
   const [expandedPlaces, setExpandedPlaces] = useState<Set<string>>(new Set());
+
+  const [showNewTrip, setShowNewTrip] = useState(false);
   const [showAddDay, setShowAddDay] = useState(false);
   const [showAddPlace, setShowAddPlace] = useState<string | null>(null);
   const [showAddAttraction, setShowAddAttraction] = useState<string | null>(null);
@@ -15,851 +52,1021 @@ function App() {
   const [showAddTicket, setShowAddTicket] = useState(false);
 
   useEffect(() => {
-    const savedTrip = loadTrip();
-    if (savedTrip) {
-      setTrip(savedTrip);
-    } else {
-      const newTrip: Trip = {
-        id: '1',
-        name: 'Paris Trip',
-        days: [],
-        expenses: [],
-        tickets: []
-      };
-      setTrip(newTrip);
-      saveTrip(newTrip);
-    }
+    const data = loadAppData();
+    setTrips(data.trips);
+    setActiveTripId(data.activeTripId);
+    setTheme(data.theme);
+    setReady(true);
   }, []);
 
   useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    document.querySelector('meta[name="theme-color"]')?.setAttribute(
+      'content',
+      theme === 'dark' ? '#07090d' : '#f3efe7'
+    );
+  }, [theme]);
+
+  useEffect(() => {
+    if (!ready) return;
+    saveAppData({ trips, activeTripId, theme });
+  }, [trips, activeTripId, theme, ready]);
+
+  const activeTrip = useMemo(
+    () => trips.find((t) => t.id === activeTripId) ?? null,
+    [trips, activeTripId]
+  );
+
+  const updateTrip = (tripId: string, updater: (trip: Trip) => Trip) => {
+    setTrips((prev) =>
+      prev.map((trip) =>
+        trip.id === tripId
+          ? { ...updater(trip), updatedAt: new Date().toISOString() }
+          : trip
+      )
+    );
+  };
+
+  const openTrip = (id: string) => {
+    setActiveTripId(id);
+    setView('trip');
+    setTab('timeline');
+    const trip = trips.find((t) => t.id === id);
     if (trip) {
-      saveTrip(trip);
+      setExpandedDays(new Set(trip.days.map((d) => d.id)));
+      setExpandedPlaces(
+        new Set(
+          trip.days.flatMap((d) =>
+            d.places.filter((p) => p.attractions.length > 0).map((p) => p.id)
+          )
+        )
+      );
     }
-  }, [trip]);
+  };
+
+  const addTrip = (name: string, destination: string, useParisSample: boolean) => {
+    const trip = useParisSample ? createParisTrip() : createEmptyTrip(name, destination);
+    if (!useParisSample) {
+      trip.name = name.trim() || 'Untitled Trip';
+      trip.destination = destination.trim() || undefined;
+    } else if (name.trim()) {
+      trip.name = name.trim();
+    }
+    setTrips((prev) => [trip, ...prev]);
+    setActiveTripId(trip.id);
+    setShowNewTrip(false);
+    setView('trip');
+    setExpandedDays(new Set(trip.days.map((d) => d.id)));
+    setExpandedPlaces(
+      new Set(
+        trip.days.flatMap((d) =>
+          d.places.filter((p) => p.attractions.length > 0).map((p) => p.id)
+        )
+      )
+    );
+  };
+
+  const deleteTrip = (id: string) => {
+    if (!confirm('Delete this trip?')) return;
+    setTrips((prev) => {
+      const next = prev.filter((t) => t.id !== id);
+      if (activeTripId === id) {
+        setActiveTripId(next[0]?.id ?? null);
+        setView('home');
+      }
+      return next;
+    });
+  };
 
   const addDay = (title: string, date: string) => {
-    if (!trip) return;
-    const newDay: Day = {
-      id: Date.now().toString(),
-      date,
-      title,
-      places: []
-    };
-    setTrip({ ...trip, days: [...trip.days, newDay] });
+    if (!activeTrip) return;
+    const day: Day = { id: uid(), title, date, places: [] };
+    updateTrip(activeTrip.id, (t) => ({ ...t, days: [...t.days, day] }));
+    setExpandedDays((prev) => new Set(prev).add(day.id));
     setShowAddDay(false);
   };
 
-  const addPlace = (dayId: string, name: string, time: string, locationLink?: string) => {
-    if (!trip) return;
-    const newPlace: Place = {
-      id: Date.now().toString(),
+  const addPlace = (dayId: string, name: string, time: string, locationLink?: string, notes?: string) => {
+    if (!activeTrip) return;
+    const place: Place = {
+      id: uid(),
       name,
       time,
+      notes,
+      locationLink: sanitizeLocationUrl(locationLink),
       attractions: [],
-      locationLink
     };
-    const updatedDays = trip.days.map(day => {
-      if (day.id === dayId) {
-        return { ...day, places: [...day.places, newPlace] };
-      }
-      return day;
-    });
-    setTrip({ ...trip, days: updatedDays });
+    updateTrip(activeTrip.id, (t) => ({
+      ...t,
+      days: t.days.map((d) => (d.id === dayId ? { ...d, places: [...d.places, place] } : d)),
+    }));
+    setExpandedPlaces((prev) => new Set(prev).add(place.id));
     setShowAddPlace(null);
   };
 
-  const addAttraction = (dayId: string, placeId: string, name: string, time: string, locationLink?: string, notes?: string) => {
-    if (!trip) return;
-    const newAttraction: Attraction = {
-      id: Date.now().toString(),
+  const addAttraction = (
+    dayId: string,
+    placeId: string,
+    name: string,
+    time: string,
+    locationLink?: string,
+    notes?: string
+  ) => {
+    if (!activeTrip) return;
+    const attraction: Attraction = {
+      id: uid(),
       name,
       time,
-      locationLink,
-      notes
+      notes,
+      locationLink: sanitizeLocationUrl(locationLink),
     };
-    const updatedDays = trip.days.map(day => {
-      if (day.id === dayId) {
-        const updatedPlaces = day.places.map(place => {
-          if (place.id === placeId) {
-            return { ...place, attractions: [...place.attractions, newAttraction] };
-          }
-          return place;
-        });
-        return { ...day, places: updatedPlaces };
-      }
-      return day;
-    });
-    setTrip({ ...trip, days: updatedDays });
+    updateTrip(activeTrip.id, (t) => ({
+      ...t,
+      days: t.days.map((d) =>
+        d.id !== dayId
+          ? d
+          : {
+              ...d,
+              places: d.places.map((p) =>
+                p.id === placeId ? { ...p, attractions: [...p.attractions, attraction] } : p
+              ),
+            }
+      ),
+    }));
     setShowAddAttraction(null);
   };
 
-  const addExpense = (description: string, amount: number, currency: string, category: string, date: string) => {
-    if (!trip) return;
-    const newExpense: Expense = {
-      id: Date.now().toString(),
-      description,
-      amount,
-      currency,
-      category,
-      date
-    };
-    setTrip({ ...trip, expenses: [...trip.expenses, newExpense] });
+  const addExpense = (
+    description: string,
+    amount: number,
+    currency: string,
+    category: string,
+    date: string
+  ) => {
+    if (!activeTrip) return;
+    const expense: Expense = { id: uid(), description, amount, currency, category, date };
+    updateTrip(activeTrip.id, (t) => ({ ...t, expenses: [...t.expenses, expense] }));
     setShowAddExpense(false);
   };
 
   const addTicket = (title: string, description: string, date: string) => {
-    if (!trip) return;
-    const newTicket: Ticket = {
-      id: Date.now().toString(),
-      title,
-      description,
-      date
-    };
-    setTrip({ ...trip, tickets: [...trip.tickets, newTicket] });
+    if (!activeTrip) return;
+    const ticket: Ticket = { id: uid(), title, description, date };
+    updateTrip(activeTrip.id, (t) => ({ ...t, tickets: [...t.tickets, ticket] }));
     setShowAddTicket(false);
   };
 
-  const toggleDay = (dayId: string) => {
-    const newExpanded = new Set(expandedDays);
-    if (newExpanded.has(dayId)) {
-      newExpanded.delete(dayId);
-    } else {
-      newExpanded.add(dayId);
-    }
-    setExpandedDays(newExpanded);
-  };
-
-  const togglePlace = (placeId: string) => {
-    const newExpanded = new Set(expandedPlaces);
-    if (newExpanded.has(placeId)) {
-      newExpanded.delete(placeId);
-    } else {
-      newExpanded.add(placeId);
-    }
-    setExpandedPlaces(newExpanded);
-  };
-
   const deleteDay = (dayId: string) => {
-    if (!trip || !confirm('Delete this day?')) return;
-    setTrip({ ...trip, days: trip.days.filter(d => d.id !== dayId) });
+    if (!activeTrip || !confirm('Delete this day?')) return;
+    updateTrip(activeTrip.id, (t) => ({ ...t, days: t.days.filter((d) => d.id !== dayId) }));
   };
 
   const deletePlace = (dayId: string, placeId: string) => {
-    if (!trip || !confirm('Delete this place?')) return;
-    const updatedDays = trip.days.map(day => {
-      if (day.id === dayId) {
-        return { ...day, places: day.places.filter(p => p.id !== placeId) };
-      }
-      return day;
-    });
-    setTrip({ ...trip, days: updatedDays });
+    if (!activeTrip || !confirm('Delete this place?')) return;
+    updateTrip(activeTrip.id, (t) => ({
+      ...t,
+      days: t.days.map((d) =>
+        d.id === dayId ? { ...d, places: d.places.filter((p) => p.id !== placeId) } : d
+      ),
+    }));
   };
 
   const deleteAttraction = (dayId: string, placeId: string, attractionId: string) => {
-    if (!trip || !confirm('Delete this attraction?')) return;
-    const updatedDays = trip.days.map(day => {
-      if (day.id === dayId) {
-        const updatedPlaces = day.places.map(place => {
-          if (place.id === placeId) {
-            return { ...place, attractions: place.attractions.filter(a => a.id !== attractionId) };
-          }
-          return place;
-        });
-        return { ...day, places: updatedPlaces };
-      }
-      return day;
+    if (!activeTrip || !confirm('Delete this stop?')) return;
+    updateTrip(activeTrip.id, (t) => ({
+      ...t,
+      days: t.days.map((d) =>
+        d.id !== dayId
+          ? d
+          : {
+              ...d,
+              places: d.places.map((p) =>
+                p.id === placeId
+                  ? { ...p, attractions: p.attractions.filter((a) => a.id !== attractionId) }
+                  : p
+              ),
+            }
+      ),
+    }));
+  };
+
+  const deleteExpense = (id: string) => {
+    if (!activeTrip || !confirm('Delete this expense?')) return;
+    updateTrip(activeTrip.id, (t) => ({ ...t, expenses: t.expenses.filter((e) => e.id !== id) }));
+  };
+
+  const deleteTicket = (id: string) => {
+    if (!activeTrip || !confirm('Delete this ticket?')) return;
+    updateTrip(activeTrip.id, (t) => ({ ...t, tickets: t.tickets.filter((x) => x.id !== id) }));
+  };
+
+  const toggleDay = (id: string) => {
+    setExpandedDays((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
     });
-    setTrip({ ...trip, days: updatedDays });
   };
 
-  const deleteExpense = (expenseId: string) => {
-    if (!trip || !confirm('Delete this expense?')) return;
-    setTrip({ ...trip, expenses: trip.expenses.filter(e => e.id !== expenseId) });
+  const togglePlace = (id: string) => {
+    setExpandedPlaces((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
 
-  const deleteTicket = (ticketId: string) => {
-    if (!trip || !confirm('Delete this ticket?')) return;
-    setTrip({ ...trip, tickets: trip.tickets.filter(t => t.id !== ticketId) });
-  };
+  if (!ready) {
+    return (
+      <div className="min-h-screen flex items-center justify-center text-[var(--muted)]">
+        Opening Voyage…
+      </div>
+    );
+  }
 
-  const totalExpenses = trip?.expenses.reduce((sum, exp) => sum + exp.amount, 0) || 0;
+  if (view === 'home') {
+    return (
+      <div className="min-h-screen pb-10">
+        <header className="px-5 pt-10 pb-6 animate-rise">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <p className="text-[11px] tracking-[0.28em] uppercase text-[var(--accent)] mb-3">
+                Voyage
+              </p>
+              <h1 className="display text-4xl leading-none text-[var(--text)] max-w-[12ch]">
+                Plan every stop.
+              </h1>
+              <p className="mt-3 text-sm text-[var(--muted)] max-w-[28ch]">
+                Timelines, tickets, and spend — for every trip you take.
+              </p>
+            </div>
+            <button
+              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+              className="mt-1 rounded-full border border-[var(--line)] p-3 text-[var(--muted)] hover:text-[var(--text)] transition"
+              aria-label="Toggle theme"
+            >
+              {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+            </button>
+          </div>
+        </header>
 
-  if (!trip) return <div className="flex items-center justify-center h-screen">Loading...</div>;
+        <section className="px-5 stagger space-y-3">
+          {trips.map((trip) => {
+            const stops = trip.days.reduce((n, d) => n + d.places.length, 0);
+            return (
+              <button
+                key={trip.id}
+                onClick={() => openTrip(trip.id)}
+                className={`relative w-full overflow-hidden rounded-3xl surface text-left p-5 shadow-[var(--shadow)] transition hover:scale-[1.01] active:scale-[0.99]`}
+              >
+                <div
+                  className={`pointer-events-none absolute inset-0 bg-gradient-to-br ${toneGradients[trip.coverTone || 'amber']}`}
+                />
+                <div className="relative">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h2 className="display text-2xl">{trip.name}</h2>
+                      <p className="mt-1 text-sm text-[var(--muted)]">
+                        {trip.destination || 'No destination yet'}
+                      </p>
+                    </div>
+                    <span
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        deleteTrip(trip.id);
+                      }}
+                      className="rounded-full p-2 text-[var(--muted)] hover:text-[var(--danger)] hover:bg-black/10"
+                      role="button"
+                      aria-label="Delete trip"
+                    >
+                      <Trash2 size={16} />
+                    </span>
+                  </div>
+                  <div className="mt-5 flex gap-4 text-xs text-[var(--muted)]">
+                    <span>{trip.days.length} days</span>
+                    <span>{stops} places</span>
+                    <span>
+                      {trip.tickets.length} ticket{trip.tickets.length === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+
+          <button
+            onClick={() => setShowNewTrip(true)}
+            className="w-full rounded-3xl border border-dashed border-[var(--accent)]/50 px-5 py-5 text-[var(--accent)] flex items-center justify-center gap-2 hover:bg-[var(--accent-soft)] transition"
+          >
+            <Plus size={18} />
+            New trip
+          </button>
+        </section>
+
+        {showNewTrip && (
+          <NewTripModal onClose={() => setShowNewTrip(false)} onAdd={addTrip} />
+        )}
+      </div>
+    );
+  }
+
+  if (!activeTrip) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4 px-6 text-center">
+        <p className="text-[var(--muted)]">No trip selected.</p>
+        <button
+          onClick={() => setView('home')}
+          className="rounded-2xl bg-[var(--accent)] text-[#1a1208] px-5 py-3 font-semibold"
+        >
+          Back to trips
+        </button>
+      </div>
+    );
+  }
+
+  const totalExpenses = activeTrip.expenses.reduce((sum, e) => sum + e.amount, 0);
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-indigo-50 via-white to-purple-50 pb-20">
-      <header className="bg-indigo-600 text-white px-4 py-4 shadow-lg sticky top-0 z-10">
-        <h1 className="text-2xl font-bold">{trip.name}</h1>
-      </header>
-
-      <nav className="bg-white border-b sticky top-[64px] z-10 shadow-sm">
-        <div className="flex">
+    <div className="min-h-screen pb-28">
+      <header className="sticky top-0 z-20 px-4 pt-4 pb-3 bg-[color-mix(in_srgb,var(--bg)_82%,transparent)] backdrop-blur-xl border-b border-[var(--line)]">
+        <div className="flex items-center gap-3">
           <button
-            onClick={() => setActiveTab('timeline')}
-            className={`flex-1 py-3 px-4 text-sm font-medium flex items-center justify-center gap-2 ${
-              activeTab === 'timeline' ? 'text-indigo-600 border-b-2 border-indigo-600' : 'text-gray-600'
-            }`}
+            onClick={() => setView('home')}
+            className="rounded-full border border-[var(--line)] p-2.5 text-[var(--muted)] hover:text-[var(--text)]"
+            aria-label="Back to trips"
           >
-            <Calendar size={18} />
-            Timeline
+            <ArrowLeft size={18} />
           </button>
+          <div className="min-w-0 flex-1">
+            <p className="text-[10px] tracking-[0.22em] uppercase text-[var(--accent)]">Voyage</p>
+            <h1 className="display text-xl truncate">{activeTrip.name}</h1>
+          </div>
           <button
-            onClick={() => setActiveTab('tickets')}
-            className={`flex-1 py-3 px-4 text-sm font-medium flex items-center justify-center gap-2 ${
-              activeTab === 'tickets' ? 'text-indigo-600 border-b-2 border-indigo-600' : 'text-gray-600'
-            }`}
+            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+            className="rounded-full border border-[var(--line)] p-2.5 text-[var(--muted)]"
+            aria-label="Toggle theme"
           >
-            <TicketIcon size={18} />
-            Tickets
-          </button>
-          <button
-            onClick={() => setActiveTab('expenses')}
-            className={`flex-1 py-3 px-4 text-sm font-medium flex items-center justify-center gap-2 ${
-              activeTab === 'expenses' ? 'text-indigo-600 border-b-2 border-indigo-600' : 'text-gray-600'
-            }`}
-          >
-            <DollarSign size={18} />
-            Expenses
+            {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
           </button>
         </div>
-      </nav>
 
-      <main className="p-4">
-        {activeTab === 'timeline' && (
+        <nav className="mt-4 flex gap-1 rounded-2xl bg-[var(--bg-soft)] p-1">
+          {(
+            [
+              { id: 'timeline', label: 'Timeline', icon: Calendar },
+              { id: 'tickets', label: 'Tickets', icon: TicketIcon },
+              { id: 'expenses', label: 'Spend', icon: DollarSign },
+            ] as const
+          ).map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              onClick={() => setTab(id)}
+              className={`flex-1 rounded-xl py-2.5 text-xs font-medium flex items-center justify-center gap-1.5 transition ${
+                tab === id
+                  ? 'bg-[var(--bg-elevated)] text-[var(--text)] shadow-sm'
+                  : 'text-[var(--muted)]'
+              }`}
+            >
+              <Icon size={14} />
+              {label}
+            </button>
+          ))}
+        </nav>
+      </header>
+
+      <main className="px-4 pt-5 animate-fade">
+        {tab === 'timeline' && (
           <div className="space-y-4">
-            {trip.days.map((day) => (
-              <div key={day.id} className="bg-white rounded-lg shadow-md overflow-hidden">
-                <button
-                  onClick={() => toggleDay(day.id)}
-                  className="w-full px-4 py-3 flex items-center justify-between bg-indigo-50 hover:bg-indigo-100 transition"
-                >
-                  <div className="flex items-center gap-3">
-                    {expandedDays.has(day.id) ? <ChevronDown size={20} /> : <ChevronRight size={20} />}
-                    <div className="text-left">
-                      <div className="font-semibold text-gray-800">{day.title}</div>
-                      <div className="text-sm text-gray-600">{day.date}</div>
-                    </div>
-                  </div>
+            {activeTrip.destination && (
+              <p className="text-sm text-[var(--muted)] px-1 flex items-center gap-2">
+                <span className="glow-dot inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                {activeTrip.destination}
+              </p>
+            )}
+
+            {activeTrip.days.map((day) => {
+              const open = expandedDays.has(day.id);
+              return (
+                <section key={day.id} className="rounded-3xl surface overflow-hidden">
                   <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      deleteDay(day.id);
-                    }}
-                    className="p-2 hover:bg-red-100 rounded-full transition"
+                    onClick={() => toggleDay(day.id)}
+                    className="w-full px-4 py-4 flex items-center gap-3 text-left"
                   >
-                    <Trash2 size={16} className="text-red-600" />
+                    {open ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
+                    <div className="flex-1 min-w-0">
+                      <h2 className="display text-lg">{day.title}</h2>
+                      <p className="text-xs text-[var(--muted)] mt-0.5">{day.date}</p>
+                    </div>
+                    <span
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        deleteDay(day.id);
+                      }}
+                      className="p-2 rounded-full text-[var(--muted)] hover:text-[var(--danger)]"
+                      role="button"
+                    >
+                      <Trash2 size={14} />
+                    </span>
                   </button>
-                </button>
 
-                {expandedDays.has(day.id) && (
-                  <div className="p-4 space-y-3">
-                    {day.places.map((place) => (
-                      <div key={place.id} className="border border-gray-200 rounded-lg overflow-hidden">
-                        <button
-                          onClick={() => togglePlace(place.id)}
-                          className="w-full px-3 py-3 flex items-center justify-between bg-gray-50 hover:bg-gray-100 transition"
-                        >
-                          <div className="flex items-center gap-2 flex-1">
-                            {expandedPlaces.has(place.id) ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
-                            <MapPin size={18} className="text-indigo-600" />
-                            <div className="text-left flex-1">
-                              <div className="font-medium text-gray-800">{place.name}</div>
-                              <div className="text-xs text-gray-600 flex items-center gap-1">
-                                <Clock size={12} />
-                                {place.time}
-                              </div>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            {place.locationLink && (
-                              <a
-                                href={place.locationLink}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                onClick={(e) => e.stopPropagation()}
-                                className="p-1 hover:bg-indigo-100 rounded transition"
+                  {open && (
+                    <div className="px-4 pb-4 timeline-rail space-y-3">
+                      {day.places.map((place) => {
+                        const placeOpen = expandedPlaces.has(place.id);
+                        return (
+                          <div key={place.id} className="ml-1 pl-6 relative">
+                            <span className="absolute left-[7px] top-4 h-2.5 w-2.5 rounded-full bg-[var(--accent)] shadow-[0_0_12px_var(--accent)]" />
+                            <div className="rounded-2xl bg-[var(--bg-soft)]/70 border border-[var(--line)] overflow-hidden">
+                              <button
+                                onClick={() => togglePlace(place.id)}
+                                className="w-full px-3.5 py-3 flex items-start gap-2 text-left"
                               >
-                                <ExternalLink size={16} className="text-indigo-600" />
-                              </a>
-                            )}
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                deletePlace(day.id, place.id);
-                              }}
-                              className="p-1 hover:bg-red-100 rounded transition"
-                            >
-                              <Trash2 size={14} className="text-red-600" />
-                            </button>
-                          </div>
-                        </button>
-
-                        {expandedPlaces.has(place.id) && (
-                          <div className="p-3 bg-white space-y-2">
-                            {place.attractions.map((attraction) => (
-                              <div key={attraction.id} className="pl-6 py-2 border-l-2 border-indigo-200 flex items-start justify-between">
-                                <div className="flex-1">
-                                  <div className="font-medium text-sm text-gray-700">{attraction.name}</div>
-                                  <div className="text-xs text-gray-500 mt-1 flex items-center gap-1">
-                                    <Clock size={10} />
-                                    {attraction.time}
+                                <MapPin size={16} className="mt-0.5 text-[var(--accent)] shrink-0" />
+                                <div className="flex-1 min-w-0">
+                                  <div className="font-medium text-sm">{place.name}</div>
+                                  <div className="text-[11px] text-[var(--muted)] mt-1 flex items-center gap-1">
+                                    <Clock size={11} />
+                                    {place.time}
                                   </div>
-                                  {attraction.notes && (
-                                    <div className="text-xs text-gray-600 mt-1 italic">{attraction.notes}</div>
-                                  )}
-                                  {attraction.locationLink && (
-                                    <a
-                                      href={attraction.locationLink}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="text-xs text-indigo-600 hover:underline flex items-center gap-1 mt-1"
-                                    >
-                                      <ExternalLink size={10} />
-                                      Location
-                                    </a>
+                                  {place.notes && (
+                                    <p className="text-[11px] text-[var(--muted)] mt-1 italic">
+                                      {place.notes}
+                                    </p>
                                   )}
                                 </div>
-                                <button
-                                  onClick={() => deleteAttraction(day.id, place.id, attraction.id)}
-                                  className="p-1 hover:bg-red-100 rounded transition ml-2"
-                                >
-                                  <Trash2 size={12} className="text-red-600" />
-                                </button>
-                              </div>
-                            ))}
-                            <button
-                              onClick={() => setShowAddAttraction(place.id)}
-                              className="w-full mt-2 py-2 text-sm text-indigo-600 hover:bg-indigo-50 rounded transition flex items-center justify-center gap-1"
-                            >
-                              <Plus size={16} />
-                              Add Attraction
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                                <div className="flex items-center gap-1">
+                                  {place.locationLink && isSafeLocationUrl(place.locationLink) && (
+                                    <a
+                                      href={place.locationLink}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="p-1.5 rounded-full hover:bg-black/10 text-[var(--teal)]"
+                                    >
+                                      <ExternalLink size={14} />
+                                    </a>
+                                  )}
+                                  <span
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      deletePlace(day.id, place.id);
+                                    }}
+                                    className="p-1.5 rounded-full text-[var(--muted)] hover:text-[var(--danger)]"
+                                    role="button"
+                                  >
+                                    <Trash2 size={13} />
+                                  </span>
+                                </div>
+                              </button>
 
-                    <button
-                      onClick={() => setShowAddPlace(day.id)}
-                      className="w-full py-2 text-sm text-indigo-600 hover:bg-indigo-50 rounded-lg transition flex items-center justify-center gap-1 border border-dashed border-indigo-300"
-                    >
-                      <Plus size={16} />
-                      Add Place
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
+                              {placeOpen && (
+                                <div className="px-3.5 pb-3 space-y-2 border-t border-[var(--line)] pt-2">
+                                  {place.attractions.map((attraction) => (
+                                    <div
+                                      key={attraction.id}
+                                      className="pl-3 border-l border-[var(--accent)]/40 flex items-start justify-between gap-2"
+                                    >
+                                      <div>
+                                        <div className="text-sm">{attraction.name}</div>
+                                        <div className="text-[11px] text-[var(--muted)] mt-0.5 flex items-center gap-1">
+                                          <Clock size={10} />
+                                          {attraction.time}
+                                        </div>
+                                        {attraction.notes && (
+                                          <p className="text-[11px] text-[var(--muted)] italic mt-0.5">
+                                            {attraction.notes}
+                                          </p>
+                                        )}
+                                        {attraction.locationLink &&
+                                          isSafeLocationUrl(attraction.locationLink) && (
+                                            <a
+                                              href={attraction.locationLink}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="text-[11px] text-[var(--teal)] inline-flex items-center gap-1 mt-1"
+                                            >
+                                              <ExternalLink size={10} />
+                                              Open map
+                                            </a>
+                                          )}
+                                      </div>
+                                      <button
+                                        onClick={() =>
+                                          deleteAttraction(day.id, place.id, attraction.id)
+                                        }
+                                        className="p-1 text-[var(--muted)] hover:text-[var(--danger)]"
+                                      >
+                                        <Trash2 size={12} />
+                                      </button>
+                                    </div>
+                                  ))}
+                                  <button
+                                    onClick={() => setShowAddAttraction(place.id)}
+                                    className="w-full text-xs text-[var(--accent)] py-2 rounded-xl hover:bg-[var(--accent-soft)] flex items-center justify-center gap-1"
+                                  >
+                                    <Plus size={14} />
+                                    Add stop in {place.name}
+                                  </button>
+                                </div>
+                              )}
+
+                              {!placeOpen && place.attractions.length > 0 && (
+                                <div className="px-3.5 pb-3 text-[11px] text-[var(--muted)]">
+                                  {place.attractions.length} stops inside — tap to expand
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      <button
+                        onClick={() => setShowAddPlace(day.id)}
+                        className="ml-6 w-[calc(100%-1.5rem)] py-2.5 text-sm text-[var(--accent)] border border-dashed border-[var(--accent)]/40 rounded-2xl flex items-center justify-center gap-1 hover:bg-[var(--accent-soft)]"
+                      >
+                        <Plus size={15} />
+                        Add place
+                      </button>
+                    </div>
+                  )}
+                </section>
+              );
+            })}
 
             <button
               onClick={() => setShowAddDay(true)}
-              className="w-full py-3 bg-indigo-600 text-white rounded-lg shadow-md hover:bg-indigo-700 transition flex items-center justify-center gap-2 font-medium"
+              className="w-full py-3.5 rounded-2xl bg-[var(--accent)] text-[#1a1208] font-semibold flex items-center justify-center gap-2 shadow-[0_10px_30px_rgba(232,165,75,0.25)]"
             >
-              <Plus size={20} />
-              Add Day
+              <Plus size={18} />
+              Add day
             </button>
           </div>
         )}
 
-        {activeTab === 'tickets' && (
-          <div className="space-y-4">
-            {trip.tickets.map((ticket) => (
-              <div key={ticket.id} className="bg-white rounded-lg shadow-md p-4">
-                <div className="flex items-start justify-between">
-                  <div className="flex-1">
-                    <h3 className="font-semibold text-gray-800">{ticket.title}</h3>
+        {tab === 'tickets' && (
+          <div className="space-y-3">
+            {activeTrip.tickets.length === 0 && (
+              <EmptyState
+                title="No tickets yet"
+                body="Store train, museum, and booking confirmations here."
+              />
+            )}
+            {activeTrip.tickets.map((ticket) => (
+              <article key={ticket.id} className="rounded-3xl surface p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="font-medium">{ticket.title}</h3>
                     {ticket.description && (
-                      <p className="text-sm text-gray-600 mt-1">{ticket.description}</p>
+                      <p className="text-sm text-[var(--muted)] mt-1">{ticket.description}</p>
                     )}
-                    <div className="text-xs text-gray-500 mt-2">{ticket.date}</div>
+                    <p className="text-xs text-[var(--accent)] mt-2">{ticket.date}</p>
                   </div>
                   <button
                     onClick={() => deleteTicket(ticket.id)}
-                    className="p-2 hover:bg-red-100 rounded transition"
+                    className="p-2 text-[var(--muted)] hover:text-[var(--danger)]"
                   >
-                    <Trash2 size={16} className="text-red-600" />
+                    <Trash2 size={15} />
                   </button>
                 </div>
-              </div>
+              </article>
             ))}
-
             <button
               onClick={() => setShowAddTicket(true)}
-              className="w-full py-3 bg-indigo-600 text-white rounded-lg shadow-md hover:bg-indigo-700 transition flex items-center justify-center gap-2 font-medium"
+              className="w-full py-3.5 rounded-2xl bg-[var(--accent)] text-[#1a1208] font-semibold flex items-center justify-center gap-2"
             >
-              <Plus size={20} />
-              Add Ticket
+              <Plus size={18} />
+              Add ticket
             </button>
           </div>
         )}
 
-        {activeTab === 'expenses' && (
-          <div className="space-y-4">
-            <div className="bg-white rounded-lg shadow-md p-4">
-              <div className="text-center">
-                <div className="text-sm text-gray-600">Total Expenses</div>
-                <div className="text-3xl font-bold text-indigo-600 mt-1">
-                  €{totalExpenses.toFixed(2)}
-                </div>
+        {tab === 'expenses' && (
+          <div className="space-y-3">
+            <div className="rounded-3xl surface p-5 text-center relative overflow-hidden">
+              <div className="absolute inset-0 bg-gradient-to-br from-[var(--accent)]/20 to-transparent" />
+              <div className="relative">
+                <p className="text-xs uppercase tracking-[0.18em] text-[var(--muted)]">Total spend</p>
+                <p className="display text-4xl mt-2">€{totalExpenses.toFixed(2)}</p>
               </div>
             </div>
-
-            {trip.expenses.map((expense) => (
-              <div key={expense.id} className="bg-white rounded-lg shadow-md p-4">
-                <div className="flex items-start justify-between">
-                  <div className="flex-1">
-                    <h3 className="font-semibold text-gray-800">{expense.description}</h3>
-                    <div className="flex items-center gap-2 mt-2">
-                      <span className="text-lg font-bold text-indigo-600">
-                        {expense.currency}{expense.amount.toFixed(2)}
+            {activeTrip.expenses.map((expense) => (
+              <article key={expense.id} className="rounded-3xl surface p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="font-medium">{expense.description}</h3>
+                    <div className="mt-2 flex items-center gap-2">
+                      <span className="text-lg font-semibold text-[var(--accent)]">
+                        {expense.currency}
+                        {expense.amount.toFixed(2)}
                       </span>
-                      <span className="text-xs bg-gray-100 px-2 py-1 rounded">{expense.category}</span>
+                      <span className="text-[10px] uppercase tracking-wide px-2 py-1 rounded-full bg-[var(--bg-soft)] text-[var(--muted)]">
+                        {expense.category}
+                      </span>
                     </div>
-                    <div className="text-xs text-gray-500 mt-2">{expense.date}</div>
+                    <p className="text-xs text-[var(--muted)] mt-2">{expense.date}</p>
                   </div>
                   <button
                     onClick={() => deleteExpense(expense.id)}
-                    className="p-2 hover:bg-red-100 rounded transition"
+                    className="p-2 text-[var(--muted)] hover:text-[var(--danger)]"
                   >
-                    <Trash2 size={16} className="text-red-600" />
+                    <Trash2 size={15} />
                   </button>
                 </div>
-              </div>
+              </article>
             ))}
-
             <button
               onClick={() => setShowAddExpense(true)}
-              className="w-full py-3 bg-indigo-600 text-white rounded-lg shadow-md hover:bg-indigo-700 transition flex items-center justify-center gap-2 font-medium"
+              className="w-full py-3.5 rounded-2xl bg-[var(--accent)] text-[#1a1208] font-semibold flex items-center justify-center gap-2"
             >
-              <Plus size={20} />
-              Add Expense
+              <Plus size={18} />
+              Add expense
             </button>
           </div>
         )}
       </main>
 
-      {showAddDay && (
-        <AddDayModal
-          onAdd={addDay}
-          onClose={() => setShowAddDay(false)}
-        />
-      )}
+      {showAddDay && <FormModal title="Add day" onClose={() => setShowAddDay(false)}>
+        <DayForm onSubmit={addDay} onCancel={() => setShowAddDay(false)} />
+      </FormModal>}
 
       {showAddPlace && (
-        <AddPlaceModal
-          onAdd={(name, time, locationLink) => addPlace(showAddPlace, name, time, locationLink)}
-          onClose={() => setShowAddPlace(null)}
-        />
+        <FormModal title="Add place" onClose={() => setShowAddPlace(null)}>
+          <PlaceForm
+            onSubmit={(name, time, link, notes) =>
+              addPlace(showAddPlace, name, time, link, notes)
+            }
+            onCancel={() => setShowAddPlace(null)}
+          />
+        </FormModal>
       )}
 
       {showAddAttraction && (
-        <AddAttractionModal
-          onAdd={(name, time, locationLink, notes) => {
-            const dayId = trip.days.find(d => d.places.some(p => p.id === showAddAttraction))?.id;
-            if (dayId) addAttraction(dayId, showAddAttraction, name, time, locationLink, notes);
-          }}
-          onClose={() => setShowAddAttraction(null)}
-        />
+        <FormModal title="Add stop" onClose={() => setShowAddAttraction(null)}>
+          <AttractionForm
+            onSubmit={(name, time, link, notes) => {
+              const dayId = activeTrip.days.find((d) =>
+                d.places.some((p) => p.id === showAddAttraction)
+              )?.id;
+              if (dayId) addAttraction(dayId, showAddAttraction, name, time, link, notes);
+            }}
+            onCancel={() => setShowAddAttraction(null)}
+          />
+        </FormModal>
       )}
 
       {showAddExpense && (
-        <AddExpenseModal
-          onAdd={addExpense}
-          onClose={() => setShowAddExpense(false)}
-        />
+        <FormModal title="Add expense" onClose={() => setShowAddExpense(false)}>
+          <ExpenseForm onSubmit={addExpense} onCancel={() => setShowAddExpense(false)} />
+        </FormModal>
       )}
 
       {showAddTicket && (
-        <AddTicketModal
-          onAdd={addTicket}
-          onClose={() => setShowAddTicket(false)}
-        />
+        <FormModal title="Add ticket" onClose={() => setShowAddTicket(false)}>
+          <TicketForm onSubmit={addTicket} onCancel={() => setShowAddTicket(false)} />
+        </FormModal>
       )}
     </div>
   );
 }
 
-function AddDayModal({ onAdd, onClose }: { onAdd: (title: string, date: string) => void; onClose: () => void }) {
+function EmptyState({ title, body }: { title: string; body: string }) {
+  return (
+    <div className="rounded-3xl border border-dashed border-[var(--line)] px-5 py-10 text-center">
+      <h3 className="display text-xl">{title}</h3>
+      <p className="text-sm text-[var(--muted)] mt-2">{body}</p>
+    </div>
+  );
+}
+
+function FormModal({
+  title,
+  children,
+  onClose,
+}: {
+  title: string;
+  children: React.ReactNode;
+  onClose: () => void;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 modal-backdrop flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <button className="absolute inset-0" aria-label="Close" onClick={onClose} />
+      <div className="relative w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl surface p-5 max-h-[90vh] overflow-y-auto animate-rise">
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="display text-2xl">{title}</h2>
+          <button onClick={onClose} className="p-2 rounded-full hover:bg-[var(--bg-soft)]">
+            <X size={18} />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function Field({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <label className="block space-y-1.5">
+      <span className="text-xs uppercase tracking-[0.14em] text-[var(--muted)]">{label}</span>
+      {children}
+    </label>
+  );
+}
+
+const inputClass =
+  'w-full rounded-2xl border border-[var(--line)] bg-[var(--bg-soft)] px-3.5 py-3 text-[var(--text)] outline-none focus:border-[var(--accent)]';
+
+function FormActions({ onCancel }: { onCancel: () => void }) {
+  return (
+    <div className="flex gap-2 pt-2">
+      <button
+        type="button"
+        onClick={onCancel}
+        className="flex-1 rounded-2xl border border-[var(--line)] py-3"
+      >
+        Cancel
+      </button>
+      <button
+        type="submit"
+        className="flex-1 rounded-2xl bg-[var(--accent)] text-[#1a1208] font-semibold py-3"
+      >
+        Save
+      </button>
+    </div>
+  );
+}
+
+function NewTripModal({
+  onClose,
+  onAdd,
+}: {
+  onClose: () => void;
+  onAdd: (name: string, destination: string, useParisSample: boolean) => void;
+}) {
+  const [name, setName] = useState('');
+  const [destination, setDestination] = useState('');
+
+  const submit = (e: FormEvent, useParisSample = false) => {
+    e.preventDefault();
+    onAdd(name || (useParisSample ? 'Paris Escape' : 'Untitled Trip'), destination, useParisSample);
+  };
+
+  return (
+    <FormModal title="New trip" onClose={onClose}>
+      <form onSubmit={(e) => submit(e, false)} className="space-y-4">
+        <Field label="Trip name">
+          <input
+            className={inputClass}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Weekend in Rome"
+          />
+        </Field>
+        <Field label="Destination">
+          <input
+            className={inputClass}
+            value={destination}
+            onChange={(e) => setDestination(e.target.value)}
+            placeholder="Rome, Italy"
+          />
+        </Field>
+        <FormActions onCancel={onClose} />
+        <button
+          type="button"
+          onClick={(e) => submit(e, true)}
+          className="w-full rounded-2xl border border-[var(--accent)]/40 py-3 text-sm text-[var(--accent)]"
+        >
+          Start from Paris sample itinerary
+        </button>
+      </form>
+    </FormModal>
+  );
+}
+
+function DayForm({
+  onSubmit,
+  onCancel,
+}: {
+  onSubmit: (title: string, date: string) => void;
+  onCancel: () => void;
+}) {
   const [title, setTitle] = useState('');
   const [date, setDate] = useState('');
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (title && date) {
-      onAdd(title, date);
-    }
-  };
-
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-      <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-md">
-        <h2 className="text-xl font-bold mb-4">Add Day</h2>
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Title</label>
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-              placeholder="e.g., Day 1"
-              required
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Date</label>
-            <input
-              type="text"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-              placeholder="e.g., Sunday, Dec 5"
-              required
-            />
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 transition"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="flex-1 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition"
-            >
-              Add
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+    <form
+      className="space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (title && date) onSubmit(title, date);
+      }}
+    >
+      <Field label="Title">
+        <input className={inputClass} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Day 1" required />
+      </Field>
+      <Field label="Date label">
+        <input className={inputClass} value={date} onChange={(e) => setDate(e.target.value)} placeholder="Sunday" required />
+      </Field>
+      <FormActions onCancel={onCancel} />
+    </form>
   );
 }
 
-function AddPlaceModal({ onAdd, onClose }: { onAdd: (name: string, time: string, locationLink?: string) => void; onClose: () => void }) {
-  const [name, setName] = useState('');
-  const [time, setTime] = useState('');
-  const [locationLink, setLocationLink] = useState('');
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (name && time) {
-      onAdd(name, time, locationLink || undefined);
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-      <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-md">
-        <h2 className="text-xl font-bold mb-4">Add Place</h2>
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Name</label>
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-              placeholder="e.g., Montmartre"
-              required
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Time</label>
-            <input
-              type="text"
-              value={time}
-              onChange={(e) => setTime(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-              placeholder="e.g., 9:00 AM - 11:00 AM"
-              required
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Location Link</label>
-            <input
-              type="url"
-              value={locationLink}
-              onChange={(e) => setLocationLink(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-              placeholder="e.g., https://maps.google.com/..."
-            />
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 transition"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="flex-1 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition"
-            >
-              Add
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
-
-function AddAttractionModal({ onAdd, onClose }: { onAdd: (name: string, time: string, locationLink?: string, notes?: string) => void; onClose: () => void }) {
+function PlaceForm({
+  onSubmit,
+  onCancel,
+}: {
+  onSubmit: (name: string, time: string, locationLink?: string, notes?: string) => void;
+  onCancel: () => void;
+}) {
   const [name, setName] = useState('');
   const [time, setTime] = useState('');
   const [locationLink, setLocationLink] = useState('');
   const [notes, setNotes] = useState('');
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (name && time) {
-      onAdd(name, time, locationLink || undefined, notes || undefined);
-    }
-  };
+  const [linkError, setLinkError] = useState('');
 
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-      <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-md max-h-[90vh] overflow-y-auto">
-        <h2 className="text-xl font-bold mb-4">Add Attraction</h2>
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Name</label>
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-              placeholder="e.g., La Maison Rose"
-              required
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Time</label>
-            <input
-              type="text"
-              value={time}
-              onChange={(e) => setTime(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-              placeholder="e.g., 9:30 AM"
-              required
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Location Link</label>
-            <input
-              type="url"
-              value={locationLink}
-              onChange={(e) => setLocationLink(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-              placeholder="e.g., https://maps.google.com/..."
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Notes</label>
-            <textarea
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-              placeholder="Optional notes..."
-              rows={3}
-            />
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 transition"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="flex-1 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition"
-            >
-              Add
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+    <form
+      className="space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (locationLink && !isSafeLocationUrl(locationLink)) {
+          setLinkError('Use an http(s) or maps link');
+          return;
+        }
+        if (name && time) onSubmit(name, time, locationLink || undefined, notes || undefined);
+      }}
+    >
+      <Field label="Name">
+        <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="Montmartre" required />
+      </Field>
+      <Field label="Time">
+        <input className={inputClass} value={time} onChange={(e) => setTime(e.target.value)} placeholder="9:00 AM – 11:00 AM" required />
+      </Field>
+      <Field label="Location link">
+        <input
+          className={inputClass}
+          value={locationLink}
+          onChange={(e) => {
+            setLocationLink(e.target.value);
+            setLinkError('');
+          }}
+          placeholder="https://maps.google.com/..."
+          inputMode="url"
+        />
+        {linkError && <p className="text-xs text-[var(--danger)]">{linkError}</p>}
+      </Field>
+      <Field label="Notes">
+        <textarea className={inputClass} rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" />
+      </Field>
+      <FormActions onCancel={onCancel} />
+    </form>
   );
 }
 
-function AddExpenseModal({ onAdd, onClose }: { onAdd: (description: string, amount: number, currency: string, category: string, date: string) => void; onClose: () => void }) {
+function AttractionForm({
+  onSubmit,
+  onCancel,
+}: {
+  onSubmit: (name: string, time: string, locationLink?: string, notes?: string) => void;
+  onCancel: () => void;
+}) {
+  const [name, setName] = useState('');
+  const [time, setTime] = useState('');
+  const [locationLink, setLocationLink] = useState('');
+  const [notes, setNotes] = useState('');
+  const [linkError, setLinkError] = useState('');
+
+  return (
+    <form
+      className="space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (locationLink && !isSafeLocationUrl(locationLink)) {
+          setLinkError('Use an http(s) or maps link');
+          return;
+        }
+        if (name && time) onSubmit(name, time, locationLink || undefined, notes || undefined);
+      }}
+    >
+      <Field label="Name">
+        <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="La Maison Rose" required />
+      </Field>
+      <Field label="Time">
+        <input className={inputClass} value={time} onChange={(e) => setTime(e.target.value)} placeholder="9:30 AM" required />
+      </Field>
+      <Field label="Location link">
+        <input
+          className={inputClass}
+          value={locationLink}
+          onChange={(e) => {
+            setLocationLink(e.target.value);
+            setLinkError('');
+          }}
+          placeholder="https://maps.google.com/..."
+          inputMode="url"
+        />
+        {linkError && <p className="text-xs text-[var(--danger)]">{linkError}</p>}
+      </Field>
+      <Field label="Notes">
+        <textarea className={inputClass} rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
+      </Field>
+      <FormActions onCancel={onCancel} />
+    </form>
+  );
+}
+
+function ExpenseForm({
+  onSubmit,
+  onCancel,
+}: {
+  onSubmit: (description: string, amount: number, currency: string, category: string, date: string) => void;
+  onCancel: () => void;
+}) {
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState('');
   const [currency, setCurrency] = useState('€');
   const [category, setCategory] = useState('Transport');
   const [date, setDate] = useState('');
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (description && amount && date) {
-      onAdd(description, parseFloat(amount), currency, category, date);
-    }
-  };
-
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-      <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-md max-h-[90vh] overflow-y-auto">
-        <h2 className="text-xl font-bold mb-4">Add Expense</h2>
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Description</label>
-            <input
-              type="text"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-              placeholder="e.g., Train to Paris"
-              required
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Amount</label>
-              <input
-                type="number"
-                step="0.01"
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-                placeholder="0.00"
-                required
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Currency</label>
-              <select
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value)}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-              >
-                <option>€</option>
-                <option>$</option>
-                <option>£</option>
-              </select>
-            </div>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Category</label>
-            <select
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-            >
-              <option>Transport</option>
-              <option>Food</option>
-              <option>Accommodation</option>
-              <option>Activities</option>
-              <option>Shopping</option>
-              <option>Other</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Date</label>
-            <input
-              type="text"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-              placeholder="e.g., Sunday, Dec 5"
-              required
-            />
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 transition"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="flex-1 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition"
-            >
-              Add
-            </button>
-          </div>
-        </form>
+    <form
+      className="space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (description && amount && date) {
+          onSubmit(description, parseFloat(amount), currency, category, date);
+        }
+      }}
+    >
+      <Field label="Description">
+        <input className={inputClass} value={description} onChange={(e) => setDescription(e.target.value)} required />
+      </Field>
+      <div className="grid grid-cols-2 gap-2">
+        <Field label="Amount">
+          <input className={inputClass} type="number" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} required />
+        </Field>
+        <Field label="Currency">
+          <select className={inputClass} value={currency} onChange={(e) => setCurrency(e.target.value)}>
+            <option>€</option>
+            <option>$</option>
+            <option>£</option>
+          </select>
+        </Field>
       </div>
-    </div>
+      <Field label="Category">
+        <select className={inputClass} value={category} onChange={(e) => setCategory(e.target.value)}>
+          <option>Transport</option>
+          <option>Food</option>
+          <option>Accommodation</option>
+          <option>Activities</option>
+          <option>Shopping</option>
+          <option>Other</option>
+        </select>
+      </Field>
+      <Field label="Date">
+        <input className={inputClass} value={date} onChange={(e) => setDate(e.target.value)} required />
+      </Field>
+      <FormActions onCancel={onCancel} />
+    </form>
   );
 }
 
-function AddTicketModal({ onAdd, onClose }: { onAdd: (title: string, description: string, date: string) => void; onClose: () => void }) {
+function TicketForm({
+  onSubmit,
+  onCancel,
+}: {
+  onSubmit: (title: string, description: string, date: string) => void;
+  onCancel: () => void;
+}) {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [date, setDate] = useState('');
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (title && date) {
-      onAdd(title, description, date);
-    }
-  };
-
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-      <div className="bg-white rounded-lg shadow-xl p-6 w-full max-w-md">
-        <h2 className="text-xl font-bold mb-4">Add Ticket</h2>
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Title</label>
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-              placeholder="e.g., Train Ticket to Paris"
-              required
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Description</label>
-            <textarea
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-              placeholder="Ticket details, confirmation number, etc."
-              rows={3}
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Date</label>
-            <input
-              type="text"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-              placeholder="e.g., Sunday, Dec 5"
-              required
-            />
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 transition"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="flex-1 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition"
-            >
-              Add
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+    <form
+      className="space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (title && date) onSubmit(title, description, date);
+      }}
+    >
+      <Field label="Title">
+        <input className={inputClass} value={title} onChange={(e) => setTitle(e.target.value)} required />
+      </Field>
+      <Field label="Details">
+        <textarea className={inputClass} rows={3} value={description} onChange={(e) => setDescription(e.target.value)} />
+      </Field>
+      <Field label="Date">
+        <input className={inputClass} value={date} onChange={(e) => setDate(e.target.value)} required />
+      </Field>
+      <FormActions onCancel={onCancel} />
+    </form>
   );
 }
-
-export default App;
