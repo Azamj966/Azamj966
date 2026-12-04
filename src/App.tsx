@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Plus, Calendar, Ticket as TicketIcon, DollarSign, MapPin, Clock, ExternalLink, ChevronRight, ChevronDown, Edit2, Trash2 } from 'lucide-react';
+import { Plus, Calendar, Ticket as TicketIcon, DollarSign, MapPin, Clock, ExternalLink, ChevronRight, ChevronDown, Trash2 } from 'lucide-react';
 import { Trip, Day, Place, Attraction, Expense, Ticket } from './types';
 import { saveTrip, loadTrip } from './storage';
 
