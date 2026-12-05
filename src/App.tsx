@@ -10,6 +10,7 @@ import {
   FileText,
   MapPin,
   Moon,
+  Pencil,
   Plus,
   Sun,
   Ticket as TicketIcon,
@@ -48,8 +49,15 @@ export default function App() {
 
   const [showNewTrip, setShowNewTrip] = useState(false);
   const [showAddDay, setShowAddDay] = useState(false);
+  const [editingDay, setEditingDay] = useState<Day | null>(null);
   const [showAddPlace, setShowAddPlace] = useState<string | null>(null);
+  const [editingPlace, setEditingPlace] = useState<{ dayId: string; place: Place } | null>(null);
   const [showAddAttraction, setShowAddAttraction] = useState<string | null>(null);
+  const [editingAttraction, setEditingAttraction] = useState<{
+    dayId: string;
+    placeId: string;
+    attraction: Attraction;
+  } | null>(null);
   const [showAddExpense, setShowAddExpense] = useState(false);
   const [showAddTicket, setShowAddTicket] = useState(false);
 
@@ -235,6 +243,89 @@ export default function App() {
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Could not save ticket file');
     }
+  };
+
+  const updateDay = (dayId: string, title: string, date: string) => {
+    if (!activeTrip) return;
+    updateTrip(activeTrip.id, (t) => ({
+      ...t,
+      days: t.days.map((d) => (d.id === dayId ? { ...d, title, date } : d)),
+    }));
+    setEditingDay(null);
+  };
+
+  const updatePlace = (
+    dayId: string,
+    placeId: string,
+    name: string,
+    time: string,
+    locationLink?: string,
+    notes?: string
+  ) => {
+    if (!activeTrip) return;
+    updateTrip(activeTrip.id, (t) => ({
+      ...t,
+      days: t.days.map((d) =>
+        d.id === dayId
+          ? {
+              ...d,
+              places: d.places.map((p) =>
+                p.id === placeId
+                  ? {
+                      ...p,
+                      name,
+                      time,
+                      notes,
+                      locationLink: sanitizeLocationUrl(locationLink),
+                    }
+                  : p
+              ),
+            }
+          : d
+      ),
+    }));
+    setEditingPlace(null);
+  };
+
+  const updateAttraction = (
+    dayId: string,
+    placeId: string,
+    attractionId: string,
+    name: string,
+    time: string,
+    locationLink?: string,
+    notes?: string
+  ) => {
+    if (!activeTrip) return;
+    updateTrip(activeTrip.id, (t) => ({
+      ...t,
+      days: t.days.map((d) =>
+        d.id !== dayId
+          ? d
+          : {
+              ...d,
+              places: d.places.map((p) =>
+                p.id !== placeId
+                  ? p
+                  : {
+                      ...p,
+                      attractions: p.attractions.map((a) =>
+                        a.id === attractionId
+                          ? {
+                              ...a,
+                              name,
+                              time,
+                              notes,
+                              locationLink: sanitizeLocationUrl(locationLink),
+                            }
+                          : a
+                      ),
+                    }
+              ),
+            }
+      ),
+    }));
+    setEditingAttraction(null);
   };
 
   const deleteDay = (dayId: string) => {
@@ -518,10 +609,22 @@ export default function App() {
                     <span
                       onClick={(e) => {
                         e.stopPropagation();
+                        setEditingDay(day);
+                      }}
+                      className="p-2 rounded-full text-[var(--muted)] hover:text-[var(--accent)]"
+                      role="button"
+                      aria-label="Edit day"
+                    >
+                      <Pencil size={14} />
+                    </span>
+                    <span
+                      onClick={(e) => {
+                        e.stopPropagation();
                         deleteDay(day.id);
                       }}
                       className="p-2 rounded-full text-[var(--muted)] hover:text-[var(--danger)]"
                       role="button"
+                      aria-label="Delete day"
                     >
                       <Trash2 size={14} />
                     </span>
@@ -567,10 +670,22 @@ export default function App() {
                                   <span
                                     onClick={(e) => {
                                       e.stopPropagation();
+                                      setEditingPlace({ dayId: day.id, place });
+                                    }}
+                                    className="p-1.5 rounded-full text-[var(--muted)] hover:text-[var(--accent)]"
+                                    role="button"
+                                    aria-label="Edit place"
+                                  >
+                                    <Pencil size={13} />
+                                  </span>
+                                  <span
+                                    onClick={(e) => {
+                                      e.stopPropagation();
                                       deletePlace(day.id, place.id);
                                     }}
                                     className="p-1.5 rounded-full text-[var(--muted)] hover:text-[var(--danger)]"
                                     role="button"
+                                    aria-label="Delete place"
                                   >
                                     <Trash2 size={13} />
                                   </span>
@@ -608,14 +723,30 @@ export default function App() {
                                             </a>
                                           )}
                                       </div>
-                                      <button
-                                        onClick={() =>
-                                          deleteAttraction(day.id, place.id, attraction.id)
-                                        }
-                                        className="p-1 text-[var(--muted)] hover:text-[var(--danger)]"
-                                      >
-                                        <Trash2 size={12} />
-                                      </button>
+                                      <div className="flex items-center gap-0.5">
+                                        <button
+                                          onClick={() =>
+                                            setEditingAttraction({
+                                              dayId: day.id,
+                                              placeId: place.id,
+                                              attraction,
+                                            })
+                                          }
+                                          className="p-1 text-[var(--muted)] hover:text-[var(--accent)]"
+                                          aria-label="Edit stop"
+                                        >
+                                          <Pencil size={12} />
+                                        </button>
+                                        <button
+                                          onClick={() =>
+                                            deleteAttraction(day.id, place.id, attraction.id)
+                                          }
+                                          className="p-1 text-[var(--muted)] hover:text-[var(--danger)]"
+                                          aria-label="Delete stop"
+                                        >
+                                          <Trash2 size={12} />
+                                        </button>
+                                      </div>
                                     </div>
                                   ))}
                                   <button
@@ -771,6 +902,16 @@ export default function App() {
         <DayForm onSubmit={addDay} onCancel={() => setShowAddDay(false)} />
       </FormModal>}
 
+      {editingDay && (
+        <FormModal title="Edit day" onClose={() => setEditingDay(null)}>
+          <DayForm
+            initial={{ title: editingDay.title, date: editingDay.date }}
+            onSubmit={(title, date) => updateDay(editingDay.id, title, date)}
+            onCancel={() => setEditingDay(null)}
+          />
+        </FormModal>
+      )}
+
       {showAddPlace && (
         <FormModal title="Add place" onClose={() => setShowAddPlace(null)}>
           <PlaceForm
@@ -778,6 +919,18 @@ export default function App() {
               addPlace(showAddPlace, name, time, link, notes)
             }
             onCancel={() => setShowAddPlace(null)}
+          />
+        </FormModal>
+      )}
+
+      {editingPlace && (
+        <FormModal title="Edit place" onClose={() => setEditingPlace(null)}>
+          <PlaceForm
+            initial={editingPlace.place}
+            onSubmit={(name, time, link, notes) =>
+              updatePlace(editingPlace.dayId, editingPlace.place.id, name, time, link, notes)
+            }
+            onCancel={() => setEditingPlace(null)}
           />
         </FormModal>
       )}
@@ -792,6 +945,26 @@ export default function App() {
               if (dayId) addAttraction(dayId, showAddAttraction, name, time, link, notes);
             }}
             onCancel={() => setShowAddAttraction(null)}
+          />
+        </FormModal>
+      )}
+
+      {editingAttraction && (
+        <FormModal title="Edit stop" onClose={() => setEditingAttraction(null)}>
+          <AttractionForm
+            initial={editingAttraction.attraction}
+            onSubmit={(name, time, link, notes) =>
+              updateAttraction(
+                editingAttraction.dayId,
+                editingAttraction.placeId,
+                editingAttraction.attraction.id,
+                name,
+                time,
+                link,
+                notes
+              )
+            }
+            onCancel={() => setEditingAttraction(null)}
           />
         </FormModal>
       )}
@@ -933,12 +1106,14 @@ function NewTripModal({
 function DayForm({
   onSubmit,
   onCancel,
+  initial,
 }: {
   onSubmit: (title: string, date: string) => void;
   onCancel: () => void;
+  initial?: { title: string; date: string };
 }) {
-  const [title, setTitle] = useState('');
-  const [date, setDate] = useState('');
+  const [title, setTitle] = useState(initial?.title ?? '');
+  const [date, setDate] = useState(initial?.date ?? '');
   return (
     <form
       className="space-y-4"
@@ -961,14 +1136,16 @@ function DayForm({
 function PlaceForm({
   onSubmit,
   onCancel,
+  initial,
 }: {
   onSubmit: (name: string, time: string, locationLink?: string, notes?: string) => void;
   onCancel: () => void;
+  initial?: Pick<Place, 'name' | 'time' | 'locationLink' | 'notes'>;
 }) {
-  const [name, setName] = useState('');
-  const [time, setTime] = useState('');
-  const [locationLink, setLocationLink] = useState('');
-  const [notes, setNotes] = useState('');
+  const [name, setName] = useState(initial?.name ?? '');
+  const [time, setTime] = useState(initial?.time ?? '');
+  const [locationLink, setLocationLink] = useState(initial?.locationLink ?? '');
+  const [notes, setNotes] = useState(initial?.notes ?? '');
   const [linkError, setLinkError] = useState('');
 
   return (
@@ -1013,14 +1190,16 @@ function PlaceForm({
 function AttractionForm({
   onSubmit,
   onCancel,
+  initial,
 }: {
   onSubmit: (name: string, time: string, locationLink?: string, notes?: string) => void;
   onCancel: () => void;
+  initial?: Pick<Attraction, 'name' | 'time' | 'locationLink' | 'notes'>;
 }) {
-  const [name, setName] = useState('');
-  const [time, setTime] = useState('');
-  const [locationLink, setLocationLink] = useState('');
-  const [notes, setNotes] = useState('');
+  const [name, setName] = useState(initial?.name ?? '');
+  const [time, setTime] = useState(initial?.time ?? '');
+  const [locationLink, setLocationLink] = useState(initial?.locationLink ?? '');
+  const [notes, setNotes] = useState(initial?.notes ?? '');
   const [linkError, setLinkError] = useState('');
 
   return (
