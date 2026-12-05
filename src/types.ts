@@ -32,6 +32,9 @@ export interface Ticket {
   imageUrl?: string;
   placeId?: string;
   date: string;
+  fileName?: string;
+  fileMime?: string;
+  hasFile?: boolean;
 }
 
 export interface Day {

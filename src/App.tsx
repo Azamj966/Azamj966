@@ -7,6 +7,7 @@ import {
   Clock,
   DollarSign,
   ExternalLink,
+  FileText,
   MapPin,
   Moon,
   Plus,
@@ -19,6 +20,7 @@ import { Attraction, Day, Expense, Place, Tab, Ticket, Trip } from './types';
 import { loadAppData, saveAppData } from './storage';
 import { createEmptyTrip, createParisTrip } from './data/parisTrip';
 import { isSafeLocationUrl, sanitizeLocationUrl } from './utils/url';
+import { deleteTicketFile, openTicketFile, saveTicketFile } from './ticketFiles';
 
 type View = 'home' | 'trip';
 
@@ -209,11 +211,30 @@ export default function App() {
     setShowAddExpense(false);
   };
 
-  const addTicket = (title: string, description: string, date: string) => {
+  const addTicket = async (
+    title: string,
+    description: string,
+    date: string,
+    file?: File | null
+  ) => {
     if (!activeTrip) return;
-    const ticket: Ticket = { id: uid(), title, description, date };
-    updateTrip(activeTrip.id, (t) => ({ ...t, tickets: [...t.tickets, ticket] }));
-    setShowAddTicket(false);
+    const id = uid();
+    try {
+      if (file) await saveTicketFile(id, file);
+      const ticket: Ticket = {
+        id,
+        title,
+        description,
+        date,
+        fileName: file?.name,
+        fileMime: file?.type || undefined,
+        hasFile: Boolean(file),
+      };
+      updateTrip(activeTrip.id, (t) => ({ ...t, tickets: [...t.tickets, ticket] }));
+      setShowAddTicket(false);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Could not save ticket file');
+    }
   };
 
   const deleteDay = (dayId: string) => {
@@ -255,9 +276,44 @@ export default function App() {
     updateTrip(activeTrip.id, (t) => ({ ...t, expenses: t.expenses.filter((e) => e.id !== id) }));
   };
 
-  const deleteTicket = (id: string) => {
+  const deleteTicket = async (id: string) => {
     if (!activeTrip || !confirm('Delete this ticket?')) return;
+    try {
+      await deleteTicketFile(id);
+    } catch {
+      // ignore missing file store entries
+    }
     updateTrip(activeTrip.id, (t) => ({ ...t, tickets: t.tickets.filter((x) => x.id !== id) }));
+  };
+
+  const viewTicketFile = async (ticket: Ticket) => {
+    try {
+      await openTicketFile(ticket.id, ticket.fileName);
+    } catch {
+      alert('No PDF found for this ticket. Add one when creating a ticket.');
+    }
+  };
+
+  const attachTicketFile = async (ticketId: string, file: File) => {
+    if (!activeTrip) return;
+    try {
+      await saveTicketFile(ticketId, file);
+      updateTrip(activeTrip.id, (t) => ({
+        ...t,
+        tickets: t.tickets.map((ticket) =>
+          ticket.id === ticketId
+            ? {
+                ...ticket,
+                fileName: file.name,
+                fileMime: file.type || undefined,
+                hasFile: true,
+              }
+            : ticket
+        ),
+      }));
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Could not upload file');
+    }
   };
 
   const toggleDay = (id: string) => {
@@ -610,21 +666,45 @@ export default function App() {
             {activeTrip.tickets.length === 0 && (
               <EmptyState
                 title="No tickets yet"
-                body="Store train, museum, and booking confirmations here."
+                body="Upload boarding passes and train PDFs, then open them offline."
               />
             )}
             {activeTrip.tickets.map((ticket) => (
               <article key={ticket.id} className="rounded-3xl surface p-4">
                 <div className="flex items-start justify-between gap-3">
-                  <div>
+                  <div className="min-w-0 flex-1">
                     <h3 className="font-medium">{ticket.title}</h3>
                     {ticket.description && (
                       <p className="text-sm text-[var(--muted)] mt-1">{ticket.description}</p>
                     )}
                     <p className="text-xs text-[var(--accent)] mt-2">{ticket.date}</p>
+                    {ticket.hasFile ? (
+                      <button
+                        onClick={() => viewTicketFile(ticket)}
+                        className="mt-3 inline-flex items-center gap-1.5 text-xs text-[var(--teal)]"
+                      >
+                        <FileText size={14} />
+                        Open {ticket.fileName || 'PDF'}
+                      </button>
+                    ) : (
+                      <label className="mt-3 inline-flex items-center gap-1.5 text-xs text-[var(--accent)] cursor-pointer">
+                        <FileText size={14} />
+                        Upload PDF
+                        <input
+                          type="file"
+                          accept="application/pdf,image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) void attachTicketFile(ticket.id, file);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    )}
                   </div>
                   <button
-                    onClick={() => deleteTicket(ticket.id)}
+                    onClick={() => void deleteTicket(ticket.id)}
                     className="p-2 text-[var(--muted)] hover:text-[var(--danger)]"
                   >
                     <Trash2 size={15} />
@@ -1042,19 +1122,27 @@ function TicketForm({
   onSubmit,
   onCancel,
 }: {
-  onSubmit: (title: string, description: string, date: string) => void;
+  onSubmit: (title: string, description: string, date: string, file?: File | null) => void | Promise<void>;
   onCancel: () => void;
 }) {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [date, setDate] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const [saving, setSaving] = useState(false);
 
   return (
     <form
       className="space-y-4"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
-        if (title && date) onSubmit(title, description, date);
+        if (!title || !date || saving) return;
+        setSaving(true);
+        try {
+          await onSubmit(title, description, date, file);
+        } finally {
+          setSaving(false);
+        }
       }}
     >
       <Field label="Title">
@@ -1066,7 +1154,39 @@ function TicketForm({
       <Field label="Date">
         <input className={inputClass} value={date} onChange={(e) => setDate(e.target.value)} required />
       </Field>
-      <FormActions onCancel={onCancel} />
+      <Field label="Ticket PDF">
+        <input
+          className={inputClass}
+          type="file"
+          accept="application/pdf,image/*"
+          onChange={(e) => setFile(e.target.files?.[0] || null)}
+        />
+        <p className="text-[11px] text-[var(--muted)]">
+          PDF or image, up to 4 MB. Stored on this device.
+        </p>
+        {file && (
+          <p className="text-xs text-[var(--teal)] flex items-center gap-1">
+            <FileText size={12} />
+            {file.name}
+          </p>
+        )}
+      </Field>
+      <div className="flex gap-2 pt-2">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="flex-1 rounded-2xl border border-[var(--line)] py-3"
+        >
+          Cancel
+        </button>
+        <button
+          type="submit"
+          disabled={saving}
+          className="flex-1 rounded-2xl bg-[var(--accent)] text-[#1a1208] font-semibold py-3 disabled:opacity-60"
+        >
+          {saving ? 'Saving…' : 'Save'}
+        </button>
+      </div>
     </form>
   );
 }

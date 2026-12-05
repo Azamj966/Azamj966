@@ -6,20 +6,41 @@ export function createParisTrip(): Trip {
   return {
     id: 'paris-' + Date.now().toString(),
     name: 'Paris Escape',
-    destination: 'Paris, France',
+    destination: 'Frankfurt → Paris',
     coverTone: 'amber',
     createdAt: now,
     updatedAt: now,
     tickets: [
       {
         id: 't1',
+        title: 'Flight to Frankfurt',
+        description: 'Thursday evening departure — upload boarding pass PDF',
+        date: 'Thursday 10:00 PM',
+      },
+      {
+        id: 't2',
         title: 'Train to Paris',
-        description: 'Sunday departure — keep confirmation handy',
+        description: 'Sunday morning train — upload ticket PDF',
         date: 'Sunday 6:30 AM',
       },
     ],
     expenses: [],
     days: [
+      {
+        id: 'd0',
+        title: 'Thursday — Flight out',
+        date: 'Thursday',
+        places: [
+          {
+            id: 'p0',
+            name: 'Flight to Frankfurt',
+            time: '10:00 PM',
+            attractions: [],
+            notes: 'Evening departure',
+            locationLink: 'https://maps.google.com/?q=Frankfurt+Airport',
+          },
+        ],
+      },
       {
         id: 'd1',
         title: 'Day 1 — Arrival & Night Lights',
@@ -45,6 +66,7 @@ export function createParisTrip(): Trip {
             name: 'Leave Versailles',
             time: '6:30 PM',
             attractions: [],
+            locationLink: 'https://maps.google.com/?q=Palace+of+Versailles',
           },
           {
             id: 'p4',
