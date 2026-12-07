@@ -1,0 +1,17 @@
+{
+  "name": "Masarif",
+  "short_name": "Masarif",
+  "description": "Categorize Alrajhi bank SMS expenses by store",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0A2F24",
+  "theme_color": "#0A2F24",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,30 +1,20 @@
-# Voyage — Trip Planner
+# Masarif
 
-Mobile-first trip planner for timelines, nested stops, tickets, expenses, and map links.
+Mobile-first expense tracker for Alrajhi bank SMS. Paste transaction messages, assign a category once per store, and later SMS from the same store inherit that category.
 
-## Features
-
-- Multiple trips
-- Day → place → attraction timeline
-- Location links on places and stops
-- Ticket storage and expense tracking
-- Dark / light theme
-
-## Run locally
+## Run
 
 ```bash
 npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`
-
-## Build
+## Test
 
 ```bash
-npm run build
+npm test
 ```
 
 ## Stack
 
-React, TypeScript, Vite, Tailwind CSS, Lucide icons. Data stays in localStorage.
+React, TypeScript, Vite, Tailwind. Data stays in `localStorage`.
