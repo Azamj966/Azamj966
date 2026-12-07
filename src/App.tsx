@@ -1,1371 +1,857 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
-  Calendar,
-  ChevronDown,
-  ChevronRight,
-  Clock,
-  DollarSign,
-  ExternalLink,
-  FileText,
-  MapPin,
-  Moon,
-  Pencil,
+  Check,
+  FileUp,
+  Home,
+  List,
   Plus,
-  Sun,
-  Ticket as TicketIcon,
+  Smartphone,
+  Tag,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
-import { Attraction, Day, Expense, Place, Tab, Ticket, Trip } from './types';
+import type { AppData, Category, Tab, Transaction } from './types';
 import { loadAppData, saveAppData } from './storage';
-import { createEmptyTrip, createParisTrip } from './data/parisTrip';
-import { isSafeLocationUrl, sanitizeLocationUrl } from './utils/url';
-import { deleteTicketFile, openTicketFile, saveTicketFile } from './ticketFiles';
+import { formatImportNote, importMessageBodies } from './import/applyImport';
+import { extractMessageBodies } from './import/smsBackup';
+import { canReadDeviceSms, readAlrajhiFromDevice } from './sms/deviceInbox';
+import { formatSar, formatWhen, isSameMonth } from './utils/format';
 
-type View = 'home' | 'trip';
-
-const toneGradients: Record<NonNullable<Trip['coverTone']>, string> = {
-  amber: 'from-amber-500/30 via-orange-400/10 to-transparent',
-  teal: 'from-teal-400/30 via-cyan-500/10 to-transparent',
-  rose: 'from-rose-400/30 via-fuchsia-500/10 to-transparent',
-  slate: 'from-slate-300/25 via-blue-400/10 to-transparent',
-};
+const SAMPLE_SMS = `PoS purchase
+Card:2997 ;Visa-Apple Pay
+At: Centrepoi
+Amount:68 SAR
+Balance: 42.28 SAR
+7/12/26 20:13`;
 
 function uid() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 }
 
 export default function App() {
-  const [trips, setTrips] = useState<Trip[]>([]);
-  const [activeTripId, setActiveTripId] = useState<string | null>(null);
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
-  const [view, setView] = useState<View>('home');
-  const [tab, setTab] = useState<Tab>('timeline');
-  const [ready, setReady] = useState(false);
-
-  const [expandedDays, setExpandedDays] = useState<Set<string>>(new Set());
-  const [expandedPlaces, setExpandedPlaces] = useState<Set<string>>(new Set());
-
-  const [showNewTrip, setShowNewTrip] = useState(false);
-  const [showAddDay, setShowAddDay] = useState(false);
-  const [editingDay, setEditingDay] = useState<Day | null>(null);
-  const [showAddPlace, setShowAddPlace] = useState<string | null>(null);
-  const [editingPlace, setEditingPlace] = useState<{ dayId: string; place: Place } | null>(null);
-  const [showAddAttraction, setShowAddAttraction] = useState<string | null>(null);
-  const [editingAttraction, setEditingAttraction] = useState<{
-    dayId: string;
-    placeId: string;
-    attraction: Attraction;
-  } | null>(null);
-  const [showAddExpense, setShowAddExpense] = useState(false);
-  const [showAddTicket, setShowAddTicket] = useState(false);
+  const [data, setData] = useState<AppData | null>(null);
+  const [tab, setTab] = useState<Tab>('home');
+  const [importText, setImportText] = useState('');
+  const [importNote, setImportNote] = useState<string | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const [deviceSmsAvailable] = useState(() => canReadDeviceSms());
+  const [pickingFor, setPickingFor] = useState<Transaction | null>(null);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [filterCategory, setFilterCategory] = useState<string>('all');
 
   useEffect(() => {
-    const data = loadAppData();
-    setTrips(data.trips);
-    setActiveTripId(data.activeTripId);
-    setTheme(data.theme);
-    setReady(true);
+    setData(loadAppData());
   }, []);
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-    document.querySelector('meta[name="theme-color"]')?.setAttribute(
-      'content',
-      theme === 'dark' ? '#07090d' : '#f3efe7'
-    );
-  }, [theme]);
+    if (data) saveAppData(data);
+  }, [data]);
 
-  useEffect(() => {
-    if (!ready) return;
-    saveAppData({ trips, activeTripId, theme });
-  }, [trips, activeTripId, theme, ready]);
+  const categoryMap = useMemo(() => {
+    const map = new Map<string, Category>();
+    data?.categories.forEach((c) => map.set(c.id, c));
+    return map;
+  }, [data?.categories]);
 
-  const activeTrip = useMemo(
-    () => trips.find((t) => t.id === activeTripId) ?? null,
-    [trips, activeTripId]
+  const monthTx = useMemo(() => {
+    if (!data) return [];
+    return data.transactions
+      .filter((t) => isSameMonth(t.date))
+      .sort((a, b) => +new Date(b.date) - +new Date(a.date));
+  }, [data]);
+
+  const uncategorized = useMemo(
+    () => data?.transactions.filter((t) => !t.categoryId) ?? [],
+    [data]
   );
 
-  const updateTrip = (tripId: string, updater: (trip: Trip) => Trip) => {
-    setTrips((prev) =>
-      prev.map((trip) =>
-        trip.id === tripId
-          ? { ...updater(trip), updatedAt: new Date().toISOString() }
-          : trip
-      )
-    );
-  };
+  const monthTotal = useMemo(
+    () => monthTx.reduce((sum, t) => sum + t.amount, 0),
+    [monthTx]
+  );
 
-  const openTrip = (id: string) => {
-    setActiveTripId(id);
-    setView('trip');
-    setTab('timeline');
-    const trip = trips.find((t) => t.id === id);
-    if (trip) {
-      setExpandedDays(new Set(trip.days.map((d) => d.id)));
-      setExpandedPlaces(
-        new Set(
-          trip.days.flatMap((d) =>
-            d.places.filter((p) => p.attractions.length > 0).map((p) => p.id)
-          )
-        )
-      );
+  const byCategory = useMemo(() => {
+    const rows = new Map<string, number>();
+    for (const t of monthTx) {
+      const key = t.categoryId ?? 'uncategorized';
+      rows.set(key, (rows.get(key) ?? 0) + t.amount);
     }
-  };
-
-  const addTrip = (name: string, destination: string, useParisSample: boolean) => {
-    const trip = useParisSample ? createParisTrip() : createEmptyTrip(name, destination);
-    if (!useParisSample) {
-      trip.name = name.trim() || 'Untitled Trip';
-      trip.destination = destination.trim() || undefined;
-    } else if (name.trim()) {
-      trip.name = name.trim();
-    }
-    setTrips((prev) => [trip, ...prev]);
-    setActiveTripId(trip.id);
-    setShowNewTrip(false);
-    setView('trip');
-    setExpandedDays(new Set(trip.days.map((d) => d.id)));
-    setExpandedPlaces(
-      new Set(
-        trip.days.flatMap((d) =>
-          d.places.filter((p) => p.attractions.length > 0).map((p) => p.id)
-        )
-      )
-    );
-  };
-
-  const deleteTrip = (id: string) => {
-    if (!confirm('Delete this trip?')) return;
-    setTrips((prev) => {
-      const next = prev.filter((t) => t.id !== id);
-      if (activeTripId === id) {
-        setActiveTripId(next[0]?.id ?? null);
-        setView('home');
-      }
-      return next;
-    });
-  };
-
-  const addDay = (title: string, date: string) => {
-    if (!activeTrip) return;
-    const day: Day = { id: uid(), title, date, places: [] };
-    updateTrip(activeTrip.id, (t) => ({ ...t, days: [...t.days, day] }));
-    setExpandedDays((prev) => new Set(prev).add(day.id));
-    setShowAddDay(false);
-  };
-
-  const addPlace = (dayId: string, name: string, time: string, locationLink?: string, notes?: string) => {
-    if (!activeTrip) return;
-    const place: Place = {
-      id: uid(),
-      name,
-      time,
-      notes,
-      locationLink: sanitizeLocationUrl(locationLink),
-      attractions: [],
-    };
-    updateTrip(activeTrip.id, (t) => ({
-      ...t,
-      days: t.days.map((d) => (d.id === dayId ? { ...d, places: [...d.places, place] } : d)),
-    }));
-    setExpandedPlaces((prev) => new Set(prev).add(place.id));
-    setShowAddPlace(null);
-  };
-
-  const addAttraction = (
-    dayId: string,
-    placeId: string,
-    name: string,
-    time: string,
-    locationLink?: string,
-    notes?: string
-  ) => {
-    if (!activeTrip) return;
-    const attraction: Attraction = {
-      id: uid(),
-      name,
-      time,
-      notes,
-      locationLink: sanitizeLocationUrl(locationLink),
-    };
-    updateTrip(activeTrip.id, (t) => ({
-      ...t,
-      days: t.days.map((d) =>
-        d.id !== dayId
-          ? d
-          : {
-              ...d,
-              places: d.places.map((p) =>
-                p.id === placeId ? { ...p, attractions: [...p.attractions, attraction] } : p
-              ),
-            }
-      ),
-    }));
-    setShowAddAttraction(null);
-  };
-
-  const addExpense = (
-    description: string,
-    amount: number,
-    currency: string,
-    category: string,
-    date: string
-  ) => {
-    if (!activeTrip) return;
-    const expense: Expense = { id: uid(), description, amount, currency, category, date };
-    updateTrip(activeTrip.id, (t) => ({ ...t, expenses: [...t.expenses, expense] }));
-    setShowAddExpense(false);
-  };
-
-  const addTicket = async (
-    title: string,
-    description: string,
-    date: string,
-    file?: File | null
-  ) => {
-    if (!activeTrip) return;
-    const id = uid();
-    try {
-      if (file) await saveTicketFile(id, file);
-      const ticket: Ticket = {
+    return [...rows.entries()]
+      .map(([id, total]) => ({
         id,
-        title,
-        description,
-        date,
-        fileName: file?.name,
-        fileMime: file?.type || undefined,
-        hasFile: Boolean(file),
+        total,
+        label: id === 'uncategorized' ? 'Uncategorized' : categoryMap.get(id)?.name ?? id,
+        color: id === 'uncategorized' ? '#5C6B63' : categoryMap.get(id)?.color ?? '#5C6B63',
+      }))
+      .sort((a, b) => b.total - a.total);
+  }, [monthTx, categoryMap]);
+
+  const filteredTx = useMemo(() => {
+    if (!data) return [];
+    let list = [...data.transactions];
+    if (filterCategory === 'uncategorized') list = list.filter((t) => !t.categoryId);
+    else if (filterCategory !== 'all') list = list.filter((t) => t.categoryId === filterCategory);
+    return list.sort((a, b) => +new Date(b.date) - +new Date(a.date));
+  }, [data, filterCategory]);
+
+  function update(mutator: (prev: AppData) => AppData) {
+    setData((prev) => (prev ? mutator(prev) : prev));
+  }
+
+  function assignCategory(tx: Transaction, categoryId: string) {
+    update((prev) => {
+      const storeRules = {
+        ...prev.storeRules,
+        [tx.storeKey]: categoryId,
       };
-      updateTrip(activeTrip.id, (t) => ({ ...t, tickets: [...t.tickets, ticket] }));
-      setShowAddTicket(false);
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Could not save ticket file');
-    }
-  };
-
-  const updateDay = (dayId: string, title: string, date: string) => {
-    if (!activeTrip) return;
-    updateTrip(activeTrip.id, (t) => ({
-      ...t,
-      days: t.days.map((d) => (d.id === dayId ? { ...d, title, date } : d)),
-    }));
-    setEditingDay(null);
-  };
-
-  const updatePlace = (
-    dayId: string,
-    placeId: string,
-    name: string,
-    time: string,
-    locationLink?: string,
-    notes?: string
-  ) => {
-    if (!activeTrip) return;
-    updateTrip(activeTrip.id, (t) => ({
-      ...t,
-      days: t.days.map((d) =>
-        d.id === dayId
-          ? {
-              ...d,
-              places: d.places.map((p) =>
-                p.id === placeId
-                  ? {
-                      ...p,
-                      name,
-                      time,
-                      notes,
-                      locationLink: sanitizeLocationUrl(locationLink),
-                    }
-                  : p
-              ),
-            }
-          : d
-      ),
-    }));
-    setEditingPlace(null);
-  };
-
-  const updateAttraction = (
-    dayId: string,
-    placeId: string,
-    attractionId: string,
-    name: string,
-    time: string,
-    locationLink?: string,
-    notes?: string
-  ) => {
-    if (!activeTrip) return;
-    updateTrip(activeTrip.id, (t) => ({
-      ...t,
-      days: t.days.map((d) =>
-        d.id !== dayId
-          ? d
-          : {
-              ...d,
-              places: d.places.map((p) =>
-                p.id !== placeId
-                  ? p
-                  : {
-                      ...p,
-                      attractions: p.attractions.map((a) =>
-                        a.id === attractionId
-                          ? {
-                              ...a,
-                              name,
-                              time,
-                              notes,
-                              locationLink: sanitizeLocationUrl(locationLink),
-                            }
-                          : a
-                      ),
-                    }
-              ),
-            }
-      ),
-    }));
-    setEditingAttraction(null);
-  };
-
-  const deleteDay = (dayId: string) => {
-    if (!activeTrip || !confirm('Delete this day?')) return;
-    updateTrip(activeTrip.id, (t) => ({ ...t, days: t.days.filter((d) => d.id !== dayId) }));
-  };
-
-  const deletePlace = (dayId: string, placeId: string) => {
-    if (!activeTrip || !confirm('Delete this place?')) return;
-    updateTrip(activeTrip.id, (t) => ({
-      ...t,
-      days: t.days.map((d) =>
-        d.id === dayId ? { ...d, places: d.places.filter((p) => p.id !== placeId) } : d
-      ),
-    }));
-  };
-
-  const deleteAttraction = (dayId: string, placeId: string, attractionId: string) => {
-    if (!activeTrip || !confirm('Delete this stop?')) return;
-    updateTrip(activeTrip.id, (t) => ({
-      ...t,
-      days: t.days.map((d) =>
-        d.id !== dayId
-          ? d
-          : {
-              ...d,
-              places: d.places.map((p) =>
-                p.id === placeId
-                  ? { ...p, attractions: p.attractions.filter((a) => a.id !== attractionId) }
-                  : p
-              ),
-            }
-      ),
-    }));
-  };
-
-  const deleteExpense = (id: string) => {
-    if (!activeTrip || !confirm('Delete this expense?')) return;
-    updateTrip(activeTrip.id, (t) => ({ ...t, expenses: t.expenses.filter((e) => e.id !== id) }));
-  };
-
-  const deleteTicket = async (id: string) => {
-    if (!activeTrip || !confirm('Delete this ticket?')) return;
-    try {
-      await deleteTicketFile(id);
-    } catch {
-      // ignore missing file store entries
-    }
-    updateTrip(activeTrip.id, (t) => ({ ...t, tickets: t.tickets.filter((x) => x.id !== id) }));
-  };
-
-  const viewTicketFile = async (ticket: Ticket) => {
-    try {
-      await openTicketFile(ticket.id, ticket.fileName);
-    } catch {
-      alert('No PDF found for this ticket. Add one when creating a ticket.');
-    }
-  };
-
-  const attachTicketFile = async (ticketId: string, file: File) => {
-    if (!activeTrip) return;
-    try {
-      await saveTicketFile(ticketId, file);
-      updateTrip(activeTrip.id, (t) => ({
-        ...t,
-        tickets: t.tickets.map((ticket) =>
-          ticket.id === ticketId
-            ? {
-                ...ticket,
-                fileName: file.name,
-                fileMime: file.type || undefined,
-                hasFile: true,
-              }
-            : ticket
-        ),
-      }));
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Could not upload file');
-    }
-  };
-
-  const toggleDay = (id: string) => {
-    setExpandedDays((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
+      const transactions = prev.transactions.map((t) => {
+        if (t.id === tx.id) return { ...t, categoryId };
+        // Same store (and still uncategorized or previously same rule) follows the new rule
+        if (t.storeKey === tx.storeKey) return { ...t, categoryId };
+        return t;
+      });
+      return { ...prev, storeRules, transactions };
     });
-  };
+    setPickingFor(null);
+  }
 
-  const togglePlace = (id: string) => {
-    setExpandedPlaces((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
+  function applyBodies(
+    bodies: string[],
+    meta?: { scanned?: number; source?: string }
+  ) {
+    if (!data) return;
+    if (bodies.length === 0) {
+      setImportNote('No Alrajhi transactions found to import.');
+      return;
+    }
+    const { next, stats } = importMessageBodies(data, bodies);
+    setData(next);
+    setImportNote(
+      formatImportNote({
+        ...stats,
+        scanned: meta?.scanned,
+        source: meta?.source,
+      })
+    );
+    setImportText('');
+    if (stats.added > 0) setTab('transactions');
+  }
+
+  function handleImport() {
+    if (!data) return;
+    const extracted = extractMessageBodies(importText);
+    applyBodies(extracted.bodies, {
+      scanned: extracted.scanned,
+      source: extracted.source === 'xml' ? 'SMS backup file' : 'paste',
     });
-  };
+  }
 
-  if (!ready) {
+  async function handleBackupFile(file: File) {
+    setImportBusy(true);
+    setImportNote(null);
+    try {
+      const text = await file.text();
+      const extracted = extractMessageBodies(text);
+      if (extracted.source !== 'xml') {
+        // Still try plain text dumps saved as .txt
+        applyBodies(extracted.bodies, { source: file.name });
+      } else {
+        applyBodies(extracted.bodies, {
+          scanned: extracted.scanned,
+          source: 'SMS backup XML',
+        });
+      }
+    } catch {
+      setImportNote('Could not read that file. Use an SMS Backup & Restore XML export.');
+    } finally {
+      setImportBusy(false);
+    }
+  }
+
+  async function handleReadDeviceSms() {
+    setImportBusy(true);
+    setImportNote(null);
+    try {
+      const { messages, permission } = await readAlrajhiFromDevice({ maxCount: 3000 });
+      if (permission !== 'granted') {
+        setImportNote('SMS permission was denied. Allow SMS access to import Alrajhi messages.');
+        return;
+      }
+      applyBodies(
+        messages.map((m) => m.body),
+        { scanned: messages.length, source: 'phone inbox' }
+      );
+    } catch (err) {
+      setImportNote(
+        err instanceof Error
+          ? err.message
+          : 'Could not read SMS from this device.'
+      );
+    } finally {
+      setImportBusy(false);
+    }
+  }
+
+  function addCategory(e: FormEvent) {
+    e.preventDefault();
+    const name = newCategoryName.trim();
+    if (!name || !data) return;
+    const colors = ['#2F6F4E', '#1F4E79', '#8B5E3C', '#B85C38', '#2C6E8A', '#6B4C9A'];
+    const color = colors[data.categories.length % colors.length];
+    update((prev) => ({
+      ...prev,
+      categories: [...prev.categories, { id: uid(), name, color }],
+    }));
+    setNewCategoryName('');
+  }
+
+  function deleteCategory(id: string) {
+    update((prev) => ({
+      ...prev,
+      categories: prev.categories.filter((c) => c.id !== id),
+      storeRules: Object.fromEntries(
+        Object.entries(prev.storeRules).filter(([, cat]) => cat !== id)
+      ),
+      transactions: prev.transactions.map((t) =>
+        t.categoryId === id ? { ...t, categoryId: null } : t
+      ),
+    }));
+  }
+
+  function deleteTransaction(id: string) {
+    update((prev) => ({
+      ...prev,
+      transactions: prev.transactions.filter((t) => t.id !== id),
+    }));
+  }
+
+  if (!data) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-[var(--muted)]">
-        Opening Voyage…
+      <div className="app-shell flex items-center justify-center text-muted">
+        Loading…
       </div>
     );
   }
 
-  if (view === 'home') {
-    return (
-      <div className="min-h-screen pb-10">
-        <header className="px-5 pt-10 pb-6 animate-rise">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <p className="text-[11px] tracking-[0.28em] uppercase text-[var(--accent)] mb-3">
-                Voyage
-              </p>
-              <h1 className="display text-4xl leading-none text-[var(--text)] max-w-[12ch]">
-                Plan every stop.
-              </h1>
-              <p className="mt-3 text-sm text-[var(--muted)] max-w-[28ch]">
-                Timelines, tickets, and spend — for every trip you take.
-              </p>
-            </div>
-            <button
-              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-              className="mt-1 rounded-full border border-[var(--line)] p-3 text-[var(--muted)] hover:text-[var(--text)] transition"
-              aria-label="Toggle theme"
-            >
-              {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
-            </button>
-          </div>
-        </header>
+  return (
+    <div className="app-shell">
+      {tab === 'home' && (
+        <HomeView
+          monthTotal={monthTotal}
+          byCategory={byCategory}
+          uncategorizedCount={uncategorized.length}
+          recent={monthTx.slice(0, 5)}
+          categoryMap={categoryMap}
+          onOpenImport={() => setTab('import')}
+          onCategorize={setPickingFor}
+          onSeeAll={() => setTab('transactions')}
+        />
+      )}
 
-        <section className="px-5 stagger space-y-3">
-          {trips.map((trip) => {
-            const stops = trip.days.reduce((n, d) => n + d.places.length, 0);
-            return (
-              <button
-                key={trip.id}
-                onClick={() => openTrip(trip.id)}
-                className={`relative w-full overflow-hidden rounded-3xl surface text-left p-5 shadow-[var(--shadow)] transition hover:scale-[1.01] active:scale-[0.99]`}
-              >
-                <div
-                  className={`pointer-events-none absolute inset-0 bg-gradient-to-br ${toneGradients[trip.coverTone || 'amber']}`}
-                />
-                <div className="relative">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h2 className="display text-2xl">{trip.name}</h2>
-                      <p className="mt-1 text-sm text-[var(--muted)]">
-                        {trip.destination || 'No destination yet'}
-                      </p>
+      {tab === 'transactions' && (
+        <TransactionsView
+          transactions={filteredTx}
+          categoryMap={categoryMap}
+          filterCategory={filterCategory}
+          categories={data.categories}
+          onFilter={setFilterCategory}
+          onCategorize={setPickingFor}
+          onDelete={deleteTransaction}
+        />
+      )}
+
+      {tab === 'import' && (
+        <ImportView
+          text={importText}
+          note={importNote}
+          busy={importBusy}
+          deviceSmsAvailable={deviceSmsAvailable}
+          onChange={setImportText}
+          onImport={handleImport}
+          onBackupFile={handleBackupFile}
+          onReadDevice={handleReadDeviceSms}
+          onUseSample={() => {
+            setImportText(SAMPLE_SMS);
+            setImportNote(null);
+          }}
+          storeRuleCount={Object.keys(data.storeRules).length}
+        />
+      )}
+
+      {tab === 'categories' && (
+        <CategoriesView
+          categories={data.categories}
+          storeRules={data.storeRules}
+          transactions={data.transactions}
+          newName={newCategoryName}
+          onNewName={setNewCategoryName}
+          onAdd={addCategory}
+          onDelete={deleteCategory}
+        />
+      )}
+
+      <nav className="nav-dock grid grid-cols-4 gap-1 p-2" aria-label="Main">
+        {(
+          [
+            ['home', Home, 'Home'],
+            ['transactions', List, 'List'],
+            ['import', Upload, 'Import'],
+            ['categories', Tag, 'Tags'],
+          ] as const
+        ).map(([id, Icon, label]) => {
+          const active = tab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`flex flex-col items-center gap-1 rounded-2xl px-2 py-2 text-[11px] font-semibold transition ${
+                active ? 'bg-white/12 text-brass' : 'text-mist/70'
+              }`}
+            >
+              <Icon size={18} strokeWidth={active ? 2.4 : 2} />
+              {label}
+            </button>
+          );
+        })}
+      </nav>
+
+      {pickingFor && (
+        <CategoryPicker
+          transaction={pickingFor}
+          categories={data.categories}
+          suggestedId={data.storeRules[pickingFor.storeKey] ?? null}
+          onPick={(id) => assignCategory(pickingFor, id)}
+          onClose={() => setPickingFor(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function HomeView({
+  monthTotal,
+  byCategory,
+  uncategorizedCount,
+  recent,
+  categoryMap,
+  onOpenImport,
+  onCategorize,
+  onSeeAll,
+}: {
+  monthTotal: number;
+  byCategory: { id: string; total: number; label: string; color: string }[];
+  uncategorizedCount: number;
+  recent: Transaction[];
+  categoryMap: Map<string, Category>;
+  onOpenImport: () => void;
+  onCategorize: (t: Transaction) => void;
+  onSeeAll: () => void;
+}) {
+  const monthLabel = new Date().toLocaleString('en-GB', { month: 'long', year: 'numeric' });
+
+  return (
+    <div className="px-4 pt-4">
+      <header className="hero-band relative overflow-hidden rounded-[1.75rem] px-5 pb-6 pt-5 fade-up">
+        <div className="pointer-events-none absolute -right-6 -top-6 h-28 w-28 rounded-full bg-brass/20 pulse-soft" />
+        <p className="brand text-3xl font-extrabold tracking-tight text-white">Masarif</p>
+        <p className="mt-2 max-w-[18rem] text-sm leading-relaxed text-mist/85">
+          Alrajhi SMS in, expenses sorted by store.
+        </p>
+        <div className="mt-6">
+          <p className="text-xs font-medium uppercase tracking-[0.14em] text-brass">{monthLabel}</p>
+          <p className="mt-1 font-display text-4xl font-bold text-white">{formatSar(monthTotal)}</p>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenImport}
+          className="mt-5 inline-flex items-center gap-2 rounded-full bg-brass px-4 py-2.5 text-sm font-semibold text-ink transition hover:bg-[#d4b56a]"
+        >
+          <Upload size={16} />
+          Import SMS
+        </button>
+      </header>
+
+      {uncategorizedCount > 0 && (
+        <button
+          type="button"
+          onClick={onSeeAll}
+          className="panel mt-4 flex w-full items-center justify-between px-4 py-3 text-left fade-up-delay"
+        >
+          <div>
+            <p className="text-sm font-semibold text-ink">{uncategorizedCount} need a category</p>
+            <p className="text-xs text-muted">Assign once — same store stays tagged</p>
+          </div>
+          <span className="rounded-full bg-ink px-3 py-1 text-xs font-semibold text-mist">Review</span>
+        </button>
+      )}
+
+      <section className="mt-5 fade-up-delay">
+        <div className="mb-3 flex items-end justify-between">
+          <h2 className="text-lg font-bold">This month</h2>
+        </div>
+        {byCategory.length === 0 ? (
+          <div className="panel px-4 py-8 text-center text-sm text-muted">
+            No transactions yet. Paste Alrajhi SMS on Import.
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {byCategory.map((row) => {
+              const pct = monthTotal > 0 ? Math.round((row.total / monthTotal) * 100) : 0;
+              return (
+                <div key={row.id} className="panel px-4 py-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ background: row.color }}
+                      />
+                      <span className="truncate text-sm font-semibold">{row.label}</span>
                     </div>
-                    <span
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        deleteTrip(trip.id);
-                      }}
-                      className="rounded-full p-2 text-[var(--muted)] hover:text-[var(--danger)] hover:bg-black/10"
-                      role="button"
-                      aria-label="Delete trip"
-                    >
-                      <Trash2 size={16} />
+                    <span className="shrink-0 text-sm font-semibold tabular-nums">
+                      {formatSar(row.total)}
                     </span>
                   </div>
-                  <div className="mt-5 flex gap-4 text-xs text-[var(--muted)]">
-                    <span>{trip.days.length} days</span>
-                    <span>{stops} places</span>
-                    <span>
-                      {trip.tickets.length} ticket{trip.tickets.length === 1 ? '' : 's'}
-                    </span>
+                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-mist">
+                    <div
+                      className="h-full rounded-full transition-all duration-500"
+                      style={{ width: `${pct}%`, background: row.color }}
+                    />
                   </div>
                 </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      <section className="mt-6 mb-2">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-lg font-bold">Recent</h2>
+          <button type="button" onClick={onSeeAll} className="text-sm font-semibold text-leaf">
+            See all
+          </button>
+        </div>
+        <div className="space-y-2">
+          {recent.length === 0 && (
+            <p className="panel px-4 py-6 text-center text-sm text-muted">Nothing this month yet.</p>
+          )}
+          {recent.map((t) => (
+            <TransactionRow
+              key={t.id}
+              tx={t}
+              category={t.categoryId ? categoryMap.get(t.categoryId) : undefined}
+              onCategorize={() => onCategorize(t)}
+            />
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function TransactionsView({
+  transactions,
+  categoryMap,
+  filterCategory,
+  categories,
+  onFilter,
+  onCategorize,
+  onDelete,
+}: {
+  transactions: Transaction[];
+  categoryMap: Map<string, Category>;
+  filterCategory: string;
+  categories: Category[];
+  onFilter: (id: string) => void;
+  onCategorize: (t: Transaction) => void;
+  onDelete: (id: string) => void;
+}) {
+  return (
+    <div className="px-4 pt-5">
+      <h1 className="brand text-2xl font-extrabold">Transactions</h1>
+      <p className="mt-1 text-sm text-muted">Tap a row to set or change its category.</p>
+
+      <div className="mt-4 flex gap-2 overflow-x-auto scroll-hide pb-1">
+        {[
+          { id: 'all', name: 'All' },
+          { id: 'uncategorized', name: 'Uncategorized' },
+          ...categories,
+        ].map((c) => {
+          const active = filterCategory === c.id;
+          return (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => onFilter(c.id)}
+              className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                active ? 'bg-ink text-mist' : 'bg-white/70 text-ink border border-[var(--line)]'
+              }`}
+            >
+              {c.name}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="mt-4 space-y-2">
+        {transactions.length === 0 && (
+          <p className="panel px-4 py-8 text-center text-sm text-muted">No matching transactions.</p>
+        )}
+        {transactions.map((t) => (
+          <div key={t.id} className="relative">
+            <TransactionRow
+              tx={t}
+              category={t.categoryId ? categoryMap.get(t.categoryId) : undefined}
+              onCategorize={() => onCategorize(t)}
+            />
+            <button
+              type="button"
+              aria-label="Delete transaction"
+              onClick={() => onDelete(t.id)}
+              className="absolute right-3 top-3 rounded-full p-1.5 text-muted/70 hover:bg-mist hover:text-danger"
+            >
+              <Trash2 size={14} />
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ImportView({
+  text,
+  note,
+  busy,
+  deviceSmsAvailable,
+  onChange,
+  onImport,
+  onBackupFile,
+  onReadDevice,
+  onUseSample,
+  storeRuleCount,
+}: {
+  text: string;
+  note: string | null;
+  busy: boolean;
+  deviceSmsAvailable: boolean;
+  onChange: (v: string) => void;
+  onImport: () => void;
+  onBackupFile: (file: File) => void;
+  onReadDevice: () => void;
+  onUseSample: () => void;
+  storeRuleCount: number;
+}) {
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  function onFileChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (file) onBackupFile(file);
+    e.target.value = '';
+  }
+
+  return (
+    <div className="px-4 pt-5">
+      <h1 className="brand text-2xl font-extrabold">Import SMS</h1>
+      <p className="mt-1 text-sm leading-relaxed text-muted">
+        Bulk-import Alrajhi messages. Store rules you already set ({storeRuleCount}) apply
+        automatically.
+      </p>
+
+      <div className="mt-4 space-y-2">
+        {deviceSmsAvailable ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onReadDevice}
+            className="flex w-full items-center gap-3 rounded-2xl bg-ink px-4 py-3.5 text-left text-mist disabled:opacity-60"
+          >
+            <Smartphone size={18} className="shrink-0 text-brass" />
+            <span>
+              <span className="block text-sm font-semibold">Read phone inbox</span>
+              <span className="block text-xs text-mist/70">
+                Asks for SMS permission, then imports Alrajhi transactions
+              </span>
+            </span>
+          </button>
+        ) : (
+          <div className="panel px-4 py-3 text-xs leading-relaxed text-muted">
+            Direct inbox reading needs the Android app build (iOS and browsers cannot access SMS).
+            For hundreds of messages now: export with{' '}
+            <span className="font-semibold text-ink">SMS Backup &amp; Restore</span>, then import
+            the XML file below.
+          </div>
+        )}
+
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => fileRef.current?.click()}
+          className="flex w-full items-center gap-3 rounded-2xl border border-[var(--line)] bg-white/80 px-4 py-3.5 text-left disabled:opacity-60"
+        >
+          <FileUp size={18} className="shrink-0 text-leaf" />
+          <span>
+            <span className="block text-sm font-semibold text-ink">Import SMS backup file</span>
+            <span className="block text-xs text-muted">
+              XML from SMS Backup &amp; Restore — filters Alrajhi automatically
+            </span>
+          </span>
+        </button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".xml,text/xml,application/xml,.txt,text/plain"
+          className="hidden"
+          onChange={onFileChange}
+        />
+      </div>
+
+      <p className="mt-5 text-xs font-semibold uppercase tracking-[0.12em] text-muted">
+        Or paste messages
+      </p>
+      <textarea
+        value={text}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={`Paste messages like:\n\n${SAMPLE_SMS}`}
+        className="mt-2 min-h-[180px] w-full resize-y rounded-2xl border border-[var(--line)] bg-white/80 px-4 py-3 text-sm leading-relaxed outline-none ring-brass/40 focus:ring-2"
+        spellCheck={false}
+      />
+
+      <div className="mt-3 flex gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onImport}
+          className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-ink px-4 py-3 text-sm font-semibold text-mist disabled:opacity-60"
+        >
+          <Check size={16} />
+          Parse & import
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onUseSample}
+          className="rounded-2xl border border-[var(--line)] bg-white/70 px-4 py-3 text-sm font-semibold text-ink disabled:opacity-60"
+        >
+          Sample
+        </button>
+      </div>
+
+      {note && (
+        <p className="mt-3 rounded-2xl bg-mist px-4 py-3 text-sm font-medium text-ink">{note}</p>
+      )}
+    </div>
+  );
+}
+
+function CategoriesView({
+  categories,
+  storeRules,
+  transactions,
+  newName,
+  onNewName,
+  onAdd,
+  onDelete,
+}: {
+  categories: Category[];
+  storeRules: Record<string, string>;
+  transactions: Transaction[];
+  newName: string;
+  onNewName: (v: string) => void;
+  onAdd: (e: FormEvent) => void;
+  onDelete: (id: string) => void;
+}) {
+  const storesByCategory = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const [store, catId] of Object.entries(storeRules)) {
+      const list = map.get(catId) ?? [];
+      list.push(store);
+      map.set(catId, list);
+    }
+    return map;
+  }, [storeRules]);
+
+  return (
+    <div className="px-4 pt-5">
+      <h1 className="brand text-2xl font-extrabold">Categories</h1>
+      <p className="mt-1 text-sm text-muted">
+        Assigning a category to a store remembers it for every future SMS from that place.
+      </p>
+
+      <form onSubmit={onAdd} className="mt-4 flex gap-2">
+        <input
+          value={newName}
+          onChange={(e) => onNewName(e.target.value)}
+          placeholder="New category name"
+          className="flex-1 rounded-2xl border border-[var(--line)] bg-white/80 px-4 py-3 text-sm outline-none ring-brass/40 focus:ring-2"
+        />
+        <button
+          type="submit"
+          className="inline-flex items-center gap-1 rounded-2xl bg-ink px-4 py-3 text-sm font-semibold text-mist"
+        >
+          <Plus size={16} />
+          Add
+        </button>
+      </form>
+
+      <div className="mt-4 space-y-2">
+        {categories.map((c) => {
+          const stores = storesByCategory.get(c.id) ?? [];
+          const count = transactions.filter((t) => t.categoryId === c.id).length;
+          return (
+            <div key={c.id} className="panel px-4 py-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="h-2.5 w-2.5 rounded-full" style={{ background: c.color }} />
+                    <p className="font-semibold">{c.name}</p>
+                  </div>
+                  <p className="mt-1 text-xs text-muted">
+                    {count} transaction{count === 1 ? '' : 's'}
+                    {stores.length > 0
+                      ? ` · ${stores.length} store rule${stores.length === 1 ? '' : 's'}`
+                      : ''}
+                  </p>
+                  {stores.length > 0 && (
+                    <p className="mt-2 text-xs leading-relaxed text-muted">
+                      {stores.slice(0, 6).join(' · ')}
+                      {stores.length > 6 ? ` · +${stores.length - 6}` : ''}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  aria-label={`Delete ${c.name}`}
+                  onClick={() => onDelete(c.id)}
+                  className="rounded-full p-2 text-muted hover:bg-mist hover:text-danger"
+                >
+                  <Trash2 size={15} />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function TransactionRow({
+  tx,
+  category,
+  onCategorize,
+}: {
+  tx: Transaction;
+  category?: Category;
+  onCategorize: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onCategorize}
+      className="panel flex w-full items-start gap-3 px-4 py-3 pr-10 text-left transition hover:bg-white/90"
+    >
+      <span
+        className="mt-1 h-9 w-9 shrink-0 rounded-xl"
+        style={{ background: category?.color ? `${category.color}22` : '#5C6B6322' }}
+      >
+        <span
+          className="flex h-full w-full items-center justify-center text-xs font-bold"
+          style={{ color: category?.color ?? '#5C6B63' }}
+        >
+          {tx.store.slice(0, 1).toUpperCase()}
+        </span>
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="truncate font-semibold">{tx.store}</p>
+            <p className="mt-0.5 text-xs text-muted">
+              {tx.type}
+              {tx.paymentMethod ? ` · ${tx.paymentMethod}` : ''}
+            </p>
+          </div>
+          <p className="shrink-0 font-semibold tabular-nums">{formatSar(tx.amount, tx.currency)}</p>
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <span
+            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+              category ? 'text-ink' : 'bg-brass/20 text-brass-deep'
+            }`}
+            style={category ? { background: `${category.color}24`, color: category.color } : undefined}
+          >
+            {category?.name ?? 'Set category'}
+          </span>
+          <span className="text-[11px] text-muted">{formatWhen(tx.date)}</span>
+        </div>
+      </div>
+    </button>
+  );
+}
+
+function CategoryPicker({
+  transaction,
+  categories,
+  suggestedId,
+  onPick,
+  onClose,
+}: {
+  transaction: Transaction;
+  categories: Category[];
+  suggestedId: string | null;
+  onPick: (id: string) => void;
+  onClose: () => void;
+}) {
+  return (
+    <>
+      <button type="button" className="sheet-backdrop" aria-label="Close" onClick={onClose} />
+      <div className="sheet overflow-hidden" role="dialog" aria-modal="true">
+        <div className="flex items-center justify-between border-b border-[var(--line)] px-5 py-4">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted">Categorize</p>
+            <p className="mt-0.5 font-display text-lg font-bold">{transaction.store}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-full bg-mist p-2 text-ink"
+            aria-label="Close picker"
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <p className="px-5 pt-3 text-sm text-muted">
+          {formatSar(transaction.amount, transaction.currency)} · {formatWhen(transaction.date)}.
+          Choosing a category applies it to every transaction at this store.
+        </p>
+        <div className="mt-3 max-h-[50dvh] space-y-1 overflow-y-auto px-3 pb-5">
+          {categories.map((c) => {
+            const selected = transaction.categoryId === c.id;
+            const suggested = suggestedId === c.id && !selected;
+            return (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => onPick(c.id)}
+                className={`flex w-full items-center justify-between rounded-2xl px-4 py-3 text-left transition ${
+                  selected ? 'bg-ink text-mist' : 'hover:bg-white'
+                }`}
+              >
+                <span className="flex items-center gap-3">
+                  <span className="h-3 w-3 rounded-full" style={{ background: c.color }} />
+                  <span className="font-semibold">{c.name}</span>
+                </span>
+                {selected && <Check size={16} />}
+                {suggested && (
+                  <span className="text-[11px] font-semibold text-leaf">Remembered</span>
+                )}
               </button>
             );
           })}
-
-          <button
-            onClick={() => setShowNewTrip(true)}
-            className="w-full rounded-3xl border border-dashed border-[var(--accent)]/50 px-5 py-5 text-[var(--accent)] flex items-center justify-center gap-2 hover:bg-[var(--accent-soft)] transition"
-          >
-            <Plus size={18} />
-            New trip
-          </button>
-        </section>
-
-        {showNewTrip && (
-          <NewTripModal onClose={() => setShowNewTrip(false)} onAdd={addTrip} />
-        )}
-      </div>
-    );
-  }
-
-  if (!activeTrip) {
-    return (
-      <div className="min-h-screen flex flex-col items-center justify-center gap-4 px-6 text-center">
-        <p className="text-[var(--muted)]">No trip selected.</p>
-        <button
-          onClick={() => setView('home')}
-          className="rounded-2xl bg-[var(--accent)] text-[#1a1208] px-5 py-3 font-semibold"
-        >
-          Back to trips
-        </button>
-      </div>
-    );
-  }
-
-  const totalExpenses = activeTrip.expenses.reduce((sum, e) => sum + e.amount, 0);
-
-  return (
-    <div className="min-h-screen pb-28">
-      <header className="sticky top-0 z-20 px-4 pt-4 pb-3 bg-[color-mix(in_srgb,var(--bg)_82%,transparent)] backdrop-blur-xl border-b border-[var(--line)]">
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => setView('home')}
-            className="rounded-full border border-[var(--line)] p-2.5 text-[var(--muted)] hover:text-[var(--text)]"
-            aria-label="Back to trips"
-          >
-            <ArrowLeft size={18} />
-          </button>
-          <div className="min-w-0 flex-1">
-            <p className="text-[10px] tracking-[0.22em] uppercase text-[var(--accent)]">Voyage</p>
-            <h1 className="display text-xl truncate">{activeTrip.name}</h1>
-          </div>
-          <button
-            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-            className="rounded-full border border-[var(--line)] p-2.5 text-[var(--muted)]"
-            aria-label="Toggle theme"
-          >
-            {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
-          </button>
         </div>
-
-        <nav className="mt-4 flex gap-1 rounded-2xl bg-[var(--bg-soft)] p-1">
-          {(
-            [
-              { id: 'timeline', label: 'Timeline', icon: Calendar },
-              { id: 'tickets', label: 'Tickets', icon: TicketIcon },
-              { id: 'expenses', label: 'Spend', icon: DollarSign },
-            ] as const
-          ).map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              onClick={() => setTab(id)}
-              className={`flex-1 rounded-xl py-2.5 text-xs font-medium flex items-center justify-center gap-1.5 transition ${
-                tab === id
-                  ? 'bg-[var(--bg-elevated)] text-[var(--text)] shadow-sm'
-                  : 'text-[var(--muted)]'
-              }`}
-            >
-              <Icon size={14} />
-              {label}
-            </button>
-          ))}
-        </nav>
-      </header>
-
-      <main className="px-4 pt-5 animate-fade">
-        {tab === 'timeline' && (
-          <div className="space-y-4">
-            {activeTrip.destination && (
-              <p className="text-sm text-[var(--muted)] px-1 flex items-center gap-2">
-                <span className="glow-dot inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-                {activeTrip.destination}
-              </p>
-            )}
-
-            {activeTrip.days.map((day) => {
-              const open = expandedDays.has(day.id);
-              return (
-                <section key={day.id} className="rounded-3xl surface overflow-hidden">
-                  <button
-                    onClick={() => toggleDay(day.id)}
-                    className="w-full px-4 py-4 flex items-center gap-3 text-left"
-                  >
-                    {open ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
-                    <div className="flex-1 min-w-0">
-                      <h2 className="display text-lg">{day.title}</h2>
-                      <p className="text-xs text-[var(--muted)] mt-0.5">{day.date}</p>
-                    </div>
-                    <span
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setEditingDay(day);
-                      }}
-                      className="p-2 rounded-full text-[var(--muted)] hover:text-[var(--accent)]"
-                      role="button"
-                      aria-label="Edit day"
-                    >
-                      <Pencil size={14} />
-                    </span>
-                    <span
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        deleteDay(day.id);
-                      }}
-                      className="p-2 rounded-full text-[var(--muted)] hover:text-[var(--danger)]"
-                      role="button"
-                      aria-label="Delete day"
-                    >
-                      <Trash2 size={14} />
-                    </span>
-                  </button>
-
-                  {open && (
-                    <div className="px-4 pb-4 timeline-rail space-y-3">
-                      {day.places.map((place) => {
-                        const placeOpen = expandedPlaces.has(place.id);
-                        return (
-                          <div key={place.id} className="ml-1 pl-6 relative">
-                            <span className="absolute left-[7px] top-4 h-2.5 w-2.5 rounded-full bg-[var(--accent)] shadow-[0_0_12px_var(--accent)]" />
-                            <div className="rounded-2xl bg-[var(--bg-soft)]/70 border border-[var(--line)] overflow-hidden">
-                              <button
-                                onClick={() => togglePlace(place.id)}
-                                className="w-full px-3.5 py-3 flex items-start gap-2 text-left"
-                              >
-                                <MapPin size={16} className="mt-0.5 text-[var(--accent)] shrink-0" />
-                                <div className="flex-1 min-w-0">
-                                  <div className="font-medium text-sm">{place.name}</div>
-                                  <div className="text-[11px] text-[var(--muted)] mt-1 flex items-center gap-1">
-                                    <Clock size={11} />
-                                    {place.time}
-                                  </div>
-                                  {place.notes && (
-                                    <p className="text-[11px] text-[var(--muted)] mt-1 italic">
-                                      {place.notes}
-                                    </p>
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-1">
-                                  {place.locationLink && isSafeLocationUrl(place.locationLink) && (
-                                    <a
-                                      href={place.locationLink}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      onClick={(e) => e.stopPropagation()}
-                                      className="p-1.5 rounded-full hover:bg-black/10 text-[var(--teal)]"
-                                    >
-                                      <ExternalLink size={14} />
-                                    </a>
-                                  )}
-                                  <span
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setEditingPlace({ dayId: day.id, place });
-                                    }}
-                                    className="p-1.5 rounded-full text-[var(--muted)] hover:text-[var(--accent)]"
-                                    role="button"
-                                    aria-label="Edit place"
-                                  >
-                                    <Pencil size={13} />
-                                  </span>
-                                  <span
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      deletePlace(day.id, place.id);
-                                    }}
-                                    className="p-1.5 rounded-full text-[var(--muted)] hover:text-[var(--danger)]"
-                                    role="button"
-                                    aria-label="Delete place"
-                                  >
-                                    <Trash2 size={13} />
-                                  </span>
-                                </div>
-                              </button>
-
-                              {placeOpen && (
-                                <div className="px-3.5 pb-3 space-y-2 border-t border-[var(--line)] pt-2">
-                                  {place.attractions.map((attraction) => (
-                                    <div
-                                      key={attraction.id}
-                                      className="pl-3 border-l border-[var(--accent)]/40 flex items-start justify-between gap-2"
-                                    >
-                                      <div>
-                                        <div className="text-sm">{attraction.name}</div>
-                                        <div className="text-[11px] text-[var(--muted)] mt-0.5 flex items-center gap-1">
-                                          <Clock size={10} />
-                                          {attraction.time}
-                                        </div>
-                                        {attraction.notes && (
-                                          <p className="text-[11px] text-[var(--muted)] italic mt-0.5">
-                                            {attraction.notes}
-                                          </p>
-                                        )}
-                                        {attraction.locationLink &&
-                                          isSafeLocationUrl(attraction.locationLink) && (
-                                            <a
-                                              href={attraction.locationLink}
-                                              target="_blank"
-                                              rel="noopener noreferrer"
-                                              className="text-[11px] text-[var(--teal)] inline-flex items-center gap-1 mt-1"
-                                            >
-                                              <ExternalLink size={10} />
-                                              Open map
-                                            </a>
-                                          )}
-                                      </div>
-                                      <div className="flex items-center gap-0.5">
-                                        <button
-                                          onClick={() =>
-                                            setEditingAttraction({
-                                              dayId: day.id,
-                                              placeId: place.id,
-                                              attraction,
-                                            })
-                                          }
-                                          className="p-1 text-[var(--muted)] hover:text-[var(--accent)]"
-                                          aria-label="Edit stop"
-                                        >
-                                          <Pencil size={12} />
-                                        </button>
-                                        <button
-                                          onClick={() =>
-                                            deleteAttraction(day.id, place.id, attraction.id)
-                                          }
-                                          className="p-1 text-[var(--muted)] hover:text-[var(--danger)]"
-                                          aria-label="Delete stop"
-                                        >
-                                          <Trash2 size={12} />
-                                        </button>
-                                      </div>
-                                    </div>
-                                  ))}
-                                  <button
-                                    onClick={() => setShowAddAttraction(place.id)}
-                                    className="w-full text-xs text-[var(--accent)] py-2 rounded-xl hover:bg-[var(--accent-soft)] flex items-center justify-center gap-1"
-                                  >
-                                    <Plus size={14} />
-                                    Add stop in {place.name}
-                                  </button>
-                                </div>
-                              )}
-
-                              {!placeOpen && place.attractions.length > 0 && (
-                                <div className="px-3.5 pb-3 text-[11px] text-[var(--muted)]">
-                                  {place.attractions.length} stops inside — tap to expand
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-
-                      <button
-                        onClick={() => setShowAddPlace(day.id)}
-                        className="ml-6 w-[calc(100%-1.5rem)] py-2.5 text-sm text-[var(--accent)] border border-dashed border-[var(--accent)]/40 rounded-2xl flex items-center justify-center gap-1 hover:bg-[var(--accent-soft)]"
-                      >
-                        <Plus size={15} />
-                        Add place
-                      </button>
-                    </div>
-                  )}
-                </section>
-              );
-            })}
-
-            <button
-              onClick={() => setShowAddDay(true)}
-              className="w-full py-3.5 rounded-2xl bg-[var(--accent)] text-[#1a1208] font-semibold flex items-center justify-center gap-2 shadow-[0_10px_30px_rgba(232,165,75,0.25)]"
-            >
-              <Plus size={18} />
-              Add day
-            </button>
-          </div>
-        )}
-
-        {tab === 'tickets' && (
-          <div className="space-y-3">
-            {activeTrip.tickets.length === 0 && (
-              <EmptyState
-                title="No tickets yet"
-                body="Upload boarding passes and train PDFs, then open them offline."
-              />
-            )}
-            {activeTrip.tickets.map((ticket) => (
-              <article key={ticket.id} className="rounded-3xl surface p-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <h3 className="font-medium">{ticket.title}</h3>
-                    {ticket.description && (
-                      <p className="text-sm text-[var(--muted)] mt-1">{ticket.description}</p>
-                    )}
-                    <p className="text-xs text-[var(--accent)] mt-2">{ticket.date}</p>
-                    {ticket.hasFile ? (
-                      <button
-                        onClick={() => viewTicketFile(ticket)}
-                        className="mt-3 inline-flex items-center gap-1.5 text-xs text-[var(--teal)]"
-                      >
-                        <FileText size={14} />
-                        Open {ticket.fileName || 'PDF'}
-                      </button>
-                    ) : (
-                      <label className="mt-3 inline-flex items-center gap-1.5 text-xs text-[var(--accent)] cursor-pointer">
-                        <FileText size={14} />
-                        Upload PDF
-                        <input
-                          type="file"
-                          accept="application/pdf,image/*"
-                          className="hidden"
-                          onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            if (file) void attachTicketFile(ticket.id, file);
-                            e.target.value = '';
-                          }}
-                        />
-                      </label>
-                    )}
-                  </div>
-                  <button
-                    onClick={() => void deleteTicket(ticket.id)}
-                    className="p-2 text-[var(--muted)] hover:text-[var(--danger)]"
-                  >
-                    <Trash2 size={15} />
-                  </button>
-                </div>
-              </article>
-            ))}
-            <button
-              onClick={() => setShowAddTicket(true)}
-              className="w-full py-3.5 rounded-2xl bg-[var(--accent)] text-[#1a1208] font-semibold flex items-center justify-center gap-2"
-            >
-              <Plus size={18} />
-              Add ticket
-            </button>
-          </div>
-        )}
-
-        {tab === 'expenses' && (
-          <div className="space-y-3">
-            <div className="rounded-3xl surface p-5 text-center relative overflow-hidden">
-              <div className="absolute inset-0 bg-gradient-to-br from-[var(--accent)]/20 to-transparent" />
-              <div className="relative">
-                <p className="text-xs uppercase tracking-[0.18em] text-[var(--muted)]">Total spend</p>
-                <p className="display text-4xl mt-2">€{totalExpenses.toFixed(2)}</p>
-              </div>
-            </div>
-            {activeTrip.expenses.map((expense) => (
-              <article key={expense.id} className="rounded-3xl surface p-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <h3 className="font-medium">{expense.description}</h3>
-                    <div className="mt-2 flex items-center gap-2">
-                      <span className="text-lg font-semibold text-[var(--accent)]">
-                        {expense.currency}
-                        {expense.amount.toFixed(2)}
-                      </span>
-                      <span className="text-[10px] uppercase tracking-wide px-2 py-1 rounded-full bg-[var(--bg-soft)] text-[var(--muted)]">
-                        {expense.category}
-                      </span>
-                    </div>
-                    <p className="text-xs text-[var(--muted)] mt-2">{expense.date}</p>
-                  </div>
-                  <button
-                    onClick={() => deleteExpense(expense.id)}
-                    className="p-2 text-[var(--muted)] hover:text-[var(--danger)]"
-                  >
-                    <Trash2 size={15} />
-                  </button>
-                </div>
-              </article>
-            ))}
-            <button
-              onClick={() => setShowAddExpense(true)}
-              className="w-full py-3.5 rounded-2xl bg-[var(--accent)] text-[#1a1208] font-semibold flex items-center justify-center gap-2"
-            >
-              <Plus size={18} />
-              Add expense
-            </button>
-          </div>
-        )}
-      </main>
-
-      {showAddDay && <FormModal title="Add day" onClose={() => setShowAddDay(false)}>
-        <DayForm onSubmit={addDay} onCancel={() => setShowAddDay(false)} />
-      </FormModal>}
-
-      {editingDay && (
-        <FormModal title="Edit day" onClose={() => setEditingDay(null)}>
-          <DayForm
-            initial={{ title: editingDay.title, date: editingDay.date }}
-            onSubmit={(title, date) => updateDay(editingDay.id, title, date)}
-            onCancel={() => setEditingDay(null)}
-          />
-        </FormModal>
-      )}
-
-      {showAddPlace && (
-        <FormModal title="Add place" onClose={() => setShowAddPlace(null)}>
-          <PlaceForm
-            onSubmit={(name, time, link, notes) =>
-              addPlace(showAddPlace, name, time, link, notes)
-            }
-            onCancel={() => setShowAddPlace(null)}
-          />
-        </FormModal>
-      )}
-
-      {editingPlace && (
-        <FormModal title="Edit place" onClose={() => setEditingPlace(null)}>
-          <PlaceForm
-            initial={editingPlace.place}
-            onSubmit={(name, time, link, notes) =>
-              updatePlace(editingPlace.dayId, editingPlace.place.id, name, time, link, notes)
-            }
-            onCancel={() => setEditingPlace(null)}
-          />
-        </FormModal>
-      )}
-
-      {showAddAttraction && (
-        <FormModal title="Add stop" onClose={() => setShowAddAttraction(null)}>
-          <AttractionForm
-            onSubmit={(name, time, link, notes) => {
-              const dayId = activeTrip.days.find((d) =>
-                d.places.some((p) => p.id === showAddAttraction)
-              )?.id;
-              if (dayId) addAttraction(dayId, showAddAttraction, name, time, link, notes);
-            }}
-            onCancel={() => setShowAddAttraction(null)}
-          />
-        </FormModal>
-      )}
-
-      {editingAttraction && (
-        <FormModal title="Edit stop" onClose={() => setEditingAttraction(null)}>
-          <AttractionForm
-            initial={editingAttraction.attraction}
-            onSubmit={(name, time, link, notes) =>
-              updateAttraction(
-                editingAttraction.dayId,
-                editingAttraction.placeId,
-                editingAttraction.attraction.id,
-                name,
-                time,
-                link,
-                notes
-              )
-            }
-            onCancel={() => setEditingAttraction(null)}
-          />
-        </FormModal>
-      )}
-
-      {showAddExpense && (
-        <FormModal title="Add expense" onClose={() => setShowAddExpense(false)}>
-          <ExpenseForm onSubmit={addExpense} onCancel={() => setShowAddExpense(false)} />
-        </FormModal>
-      )}
-
-      {showAddTicket && (
-        <FormModal title="Add ticket" onClose={() => setShowAddTicket(false)}>
-          <TicketForm onSubmit={addTicket} onCancel={() => setShowAddTicket(false)} />
-        </FormModal>
-      )}
-    </div>
-  );
-}
-
-function EmptyState({ title, body }: { title: string; body: string }) {
-  return (
-    <div className="rounded-3xl border border-dashed border-[var(--line)] px-5 py-10 text-center">
-      <h3 className="display text-xl">{title}</h3>
-      <p className="text-sm text-[var(--muted)] mt-2">{body}</p>
-    </div>
-  );
-}
-
-function FormModal({
-  title,
-  children,
-  onClose,
-}: {
-  title: string;
-  children: React.ReactNode;
-  onClose: () => void;
-}) {
-  return (
-    <div className="fixed inset-0 z-50 modal-backdrop flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <button className="absolute inset-0" aria-label="Close" onClick={onClose} />
-      <div className="relative w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl surface p-5 max-h-[90vh] overflow-y-auto animate-rise">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="display text-2xl">{title}</h2>
-          <button onClick={onClose} className="p-2 rounded-full hover:bg-[var(--bg-soft)]">
-            <X size={18} />
-          </button>
-        </div>
-        {children}
       </div>
-    </div>
-  );
-}
-
-function Field({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <label className="block space-y-1.5">
-      <span className="text-xs uppercase tracking-[0.14em] text-[var(--muted)]">{label}</span>
-      {children}
-    </label>
-  );
-}
-
-const inputClass =
-  'w-full rounded-2xl border border-[var(--line)] bg-[var(--bg-soft)] px-3.5 py-3 text-[var(--text)] outline-none focus:border-[var(--accent)]';
-
-function FormActions({ onCancel }: { onCancel: () => void }) {
-  return (
-    <div className="flex gap-2 pt-2">
-      <button
-        type="button"
-        onClick={onCancel}
-        className="flex-1 rounded-2xl border border-[var(--line)] py-3"
-      >
-        Cancel
-      </button>
-      <button
-        type="submit"
-        className="flex-1 rounded-2xl bg-[var(--accent)] text-[#1a1208] font-semibold py-3"
-      >
-        Save
-      </button>
-    </div>
-  );
-}
-
-function NewTripModal({
-  onClose,
-  onAdd,
-}: {
-  onClose: () => void;
-  onAdd: (name: string, destination: string, useParisSample: boolean) => void;
-}) {
-  const [name, setName] = useState('');
-  const [destination, setDestination] = useState('');
-
-  const submit = (e: FormEvent, useParisSample = false) => {
-    e.preventDefault();
-    onAdd(name || (useParisSample ? 'Paris Escape' : 'Untitled Trip'), destination, useParisSample);
-  };
-
-  return (
-    <FormModal title="New trip" onClose={onClose}>
-      <form onSubmit={(e) => submit(e, false)} className="space-y-4">
-        <Field label="Trip name">
-          <input
-            className={inputClass}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Weekend in Rome"
-          />
-        </Field>
-        <Field label="Destination">
-          <input
-            className={inputClass}
-            value={destination}
-            onChange={(e) => setDestination(e.target.value)}
-            placeholder="Rome, Italy"
-          />
-        </Field>
-        <FormActions onCancel={onClose} />
-        <button
-          type="button"
-          onClick={(e) => submit(e, true)}
-          className="w-full rounded-2xl border border-[var(--accent)]/40 py-3 text-sm text-[var(--accent)]"
-        >
-          Start from Paris sample itinerary
-        </button>
-      </form>
-    </FormModal>
-  );
-}
-
-function DayForm({
-  onSubmit,
-  onCancel,
-  initial,
-}: {
-  onSubmit: (title: string, date: string) => void;
-  onCancel: () => void;
-  initial?: { title: string; date: string };
-}) {
-  const [title, setTitle] = useState(initial?.title ?? '');
-  const [date, setDate] = useState(initial?.date ?? '');
-  return (
-    <form
-      className="space-y-4"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (title && date) onSubmit(title, date);
-      }}
-    >
-      <Field label="Title">
-        <input className={inputClass} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Day 1" required />
-      </Field>
-      <Field label="Date label">
-        <input className={inputClass} value={date} onChange={(e) => setDate(e.target.value)} placeholder="Sunday" required />
-      </Field>
-      <FormActions onCancel={onCancel} />
-    </form>
-  );
-}
-
-function PlaceForm({
-  onSubmit,
-  onCancel,
-  initial,
-}: {
-  onSubmit: (name: string, time: string, locationLink?: string, notes?: string) => void;
-  onCancel: () => void;
-  initial?: Pick<Place, 'name' | 'time' | 'locationLink' | 'notes'>;
-}) {
-  const [name, setName] = useState(initial?.name ?? '');
-  const [time, setTime] = useState(initial?.time ?? '');
-  const [locationLink, setLocationLink] = useState(initial?.locationLink ?? '');
-  const [notes, setNotes] = useState(initial?.notes ?? '');
-  const [linkError, setLinkError] = useState('');
-
-  return (
-    <form
-      className="space-y-4"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (locationLink && !isSafeLocationUrl(locationLink)) {
-          setLinkError('Use an http(s) or maps link');
-          return;
-        }
-        if (name && time) onSubmit(name, time, locationLink || undefined, notes || undefined);
-      }}
-    >
-      <Field label="Name">
-        <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="Montmartre" required />
-      </Field>
-      <Field label="Time">
-        <input className={inputClass} value={time} onChange={(e) => setTime(e.target.value)} placeholder="9:00 AM – 11:00 AM" required />
-      </Field>
-      <Field label="Location link">
-        <input
-          className={inputClass}
-          value={locationLink}
-          onChange={(e) => {
-            setLocationLink(e.target.value);
-            setLinkError('');
-          }}
-          placeholder="https://maps.google.com/..."
-          inputMode="url"
-        />
-        {linkError && <p className="text-xs text-[var(--danger)]">{linkError}</p>}
-      </Field>
-      <Field label="Notes">
-        <textarea className={inputClass} rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" />
-      </Field>
-      <FormActions onCancel={onCancel} />
-    </form>
-  );
-}
-
-function AttractionForm({
-  onSubmit,
-  onCancel,
-  initial,
-}: {
-  onSubmit: (name: string, time: string, locationLink?: string, notes?: string) => void;
-  onCancel: () => void;
-  initial?: Pick<Attraction, 'name' | 'time' | 'locationLink' | 'notes'>;
-}) {
-  const [name, setName] = useState(initial?.name ?? '');
-  const [time, setTime] = useState(initial?.time ?? '');
-  const [locationLink, setLocationLink] = useState(initial?.locationLink ?? '');
-  const [notes, setNotes] = useState(initial?.notes ?? '');
-  const [linkError, setLinkError] = useState('');
-
-  return (
-    <form
-      className="space-y-4"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (locationLink && !isSafeLocationUrl(locationLink)) {
-          setLinkError('Use an http(s) or maps link');
-          return;
-        }
-        if (name && time) onSubmit(name, time, locationLink || undefined, notes || undefined);
-      }}
-    >
-      <Field label="Name">
-        <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="La Maison Rose" required />
-      </Field>
-      <Field label="Time">
-        <input className={inputClass} value={time} onChange={(e) => setTime(e.target.value)} placeholder="9:30 AM" required />
-      </Field>
-      <Field label="Location link">
-        <input
-          className={inputClass}
-          value={locationLink}
-          onChange={(e) => {
-            setLocationLink(e.target.value);
-            setLinkError('');
-          }}
-          placeholder="https://maps.google.com/..."
-          inputMode="url"
-        />
-        {linkError && <p className="text-xs text-[var(--danger)]">{linkError}</p>}
-      </Field>
-      <Field label="Notes">
-        <textarea className={inputClass} rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
-      </Field>
-      <FormActions onCancel={onCancel} />
-    </form>
-  );
-}
-
-function ExpenseForm({
-  onSubmit,
-  onCancel,
-}: {
-  onSubmit: (description: string, amount: number, currency: string, category: string, date: string) => void;
-  onCancel: () => void;
-}) {
-  const [description, setDescription] = useState('');
-  const [amount, setAmount] = useState('');
-  const [currency, setCurrency] = useState('€');
-  const [category, setCategory] = useState('Transport');
-  const [date, setDate] = useState('');
-
-  return (
-    <form
-      className="space-y-4"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (description && amount && date) {
-          onSubmit(description, parseFloat(amount), currency, category, date);
-        }
-      }}
-    >
-      <Field label="Description">
-        <input className={inputClass} value={description} onChange={(e) => setDescription(e.target.value)} required />
-      </Field>
-      <div className="grid grid-cols-2 gap-2">
-        <Field label="Amount">
-          <input className={inputClass} type="number" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} required />
-        </Field>
-        <Field label="Currency">
-          <select className={inputClass} value={currency} onChange={(e) => setCurrency(e.target.value)}>
-            <option>€</option>
-            <option>$</option>
-            <option>£</option>
-          </select>
-        </Field>
-      </div>
-      <Field label="Category">
-        <select className={inputClass} value={category} onChange={(e) => setCategory(e.target.value)}>
-          <option>Transport</option>
-          <option>Food</option>
-          <option>Accommodation</option>
-          <option>Activities</option>
-          <option>Shopping</option>
-          <option>Other</option>
-        </select>
-      </Field>
-      <Field label="Date">
-        <input className={inputClass} value={date} onChange={(e) => setDate(e.target.value)} required />
-      </Field>
-      <FormActions onCancel={onCancel} />
-    </form>
-  );
-}
-
-function TicketForm({
-  onSubmit,
-  onCancel,
-}: {
-  onSubmit: (title: string, description: string, date: string, file?: File | null) => void | Promise<void>;
-  onCancel: () => void;
-}) {
-  const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
-  const [date, setDate] = useState('');
-  const [file, setFile] = useState<File | null>(null);
-  const [saving, setSaving] = useState(false);
-
-  return (
-    <form
-      className="space-y-4"
-      onSubmit={async (e) => {
-        e.preventDefault();
-        if (!title || !date || saving) return;
-        setSaving(true);
-        try {
-          await onSubmit(title, description, date, file);
-        } finally {
-          setSaving(false);
-        }
-      }}
-    >
-      <Field label="Title">
-        <input className={inputClass} value={title} onChange={(e) => setTitle(e.target.value)} required />
-      </Field>
-      <Field label="Details">
-        <textarea className={inputClass} rows={3} value={description} onChange={(e) => setDescription(e.target.value)} />
-      </Field>
-      <Field label="Date">
-        <input className={inputClass} value={date} onChange={(e) => setDate(e.target.value)} required />
-      </Field>
-      <Field label="Ticket PDF">
-        <input
-          className={inputClass}
-          type="file"
-          accept="application/pdf,image/*"
-          onChange={(e) => setFile(e.target.files?.[0] || null)}
-        />
-        <p className="text-[11px] text-[var(--muted)]">
-          PDF or image, up to 4 MB. Stored on this device.
-        </p>
-        {file && (
-          <p className="text-xs text-[var(--teal)] flex items-center gap-1">
-            <FileText size={12} />
-            {file.name}
-          </p>
-        )}
-      </Field>
-      <div className="flex gap-2 pt-2">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="flex-1 rounded-2xl border border-[var(--line)] py-3"
-        >
-          Cancel
-        </button>
-        <button
-          type="submit"
-          disabled={saving}
-          className="flex-1 rounded-2xl bg-[var(--accent)] text-[#1a1208] font-semibold py-3 disabled:opacity-60"
-        >
-          {saving ? 'Saving…' : 'Save'}
-        </button>
-      </div>
-    </form>
+    </>
   );
 }

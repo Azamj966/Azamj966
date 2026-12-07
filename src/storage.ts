@@ -1,87 +1,45 @@
-import { AppData, Trip } from './types';
-import { createParisTrip } from './data/parisTrip';
+import type { AppData, Category } from './types';
 
-const STORAGE_KEY = 'voyage-planner-v3';
-const PREV_KEYS = ['voyage-planner-v2', 'trip-planner-data'];
+const STORAGE_KEY = 'masarif-v1';
 
-function defaultData(): AppData {
-  const paris = createParisTrip();
+export const DEFAULT_CATEGORIES: Category[] = [
+  { id: 'food', name: 'Food & drinks', color: '#2F6F4E' },
+  { id: 'groceries', name: 'Groceries', color: '#3D8B6E' },
+  { id: 'transport', name: 'Transport', color: '#1F4E79' },
+  { id: 'shopping', name: 'Shopping', color: '#8B5E3C' },
+  { id: 'bills', name: 'Bills & utilities', color: '#6B4C9A' },
+  { id: 'health', name: 'Health', color: '#B85C38' },
+  { id: 'entertainment', name: 'Entertainment', color: '#2C6E8A' },
+  { id: 'other', name: 'Other', color: '#5C6B63' },
+];
+
+export function createEmptyData(): AppData {
   return {
-    trips: [paris],
-    activeTripId: paris.id,
-    theme: 'dark',
+    version: 1,
+    transactions: [],
+    categories: DEFAULT_CATEGORIES,
+    storeRules: {},
   };
-}
-
-function normalizeTrip(trip: Trip): Trip {
-  return {
-    ...trip,
-    createdAt: trip.createdAt || new Date().toISOString(),
-    updatedAt: trip.updatedAt || new Date().toISOString(),
-    coverTone: trip.coverTone || 'amber',
-    tickets: (trip.tickets || []).map((t) => ({
-      ...t,
-      hasFile: Boolean(t.hasFile || t.fileName),
-    })),
-  };
-}
-
-function refreshParisSchedule(trip: Trip): Trip {
-  const sample = createParisTrip();
-  const hasFrankfurt = trip.days.some((d) =>
-    d.places.some((p) => p.name.toLowerCase().includes('frankfurt'))
-  );
-  if (trip.name === 'Paris Escape' && !hasFrankfurt) {
-    return {
-      ...trip,
-      destination: sample.destination,
-      days: sample.days,
-      updatedAt: new Date().toISOString(),
-    };
-  }
-  return trip;
-}
-
-function parseStored(raw: string): AppData | null {
-  try {
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed.trips)) {
-      return {
-        trips: parsed.trips.map((t: Trip) => refreshParisSchedule(normalizeTrip(t))),
-        activeTripId: parsed.activeTripId ?? parsed.trips[0]?.id ?? null,
-        theme: parsed.theme === 'light' ? 'light' : 'dark',
-      };
-    }
-    if (parsed?.id && parsed?.days) {
-      const trip = refreshParisSchedule(normalizeTrip(parsed as Trip));
-      return { trips: [trip], activeTripId: trip.id, theme: 'dark' };
-    }
-  } catch {
-    return null;
-  }
-  return null;
 }
 
 export function loadAppData(): AppData {
-  const current = localStorage.getItem(STORAGE_KEY);
-  if (current) {
-    const parsed = parseStored(current);
-    if (parsed) return parsed;
-  }
-
-  for (const key of PREV_KEYS) {
-    const legacy = localStorage.getItem(key);
-    if (!legacy) continue;
-    const migrated = parseStored(legacy);
-    if (migrated) {
-      saveAppData(migrated);
-      return migrated;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return createEmptyData();
+    const parsed = JSON.parse(raw) as AppData;
+    if (parsed.version !== 1 || !Array.isArray(parsed.transactions)) {
+      return createEmptyData();
     }
+    return {
+      version: 1,
+      transactions: parsed.transactions ?? [],
+      categories:
+        parsed.categories?.length > 0 ? parsed.categories : DEFAULT_CATEGORIES,
+      storeRules: parsed.storeRules ?? {},
+    };
+  } catch {
+    return createEmptyData();
   }
-
-  const fresh = defaultData();
-  saveAppData(fresh);
-  return fresh;
 }
 
 export function saveAppData(data: AppData): void {

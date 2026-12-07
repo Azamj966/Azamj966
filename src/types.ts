@@ -1,65 +1,35 @@
-export interface Attraction {
-  id: string;
+export type CategoryId = string;
+
+export interface Category {
+  id: CategoryId;
   name: string;
-  time: string;
-  locationLink?: string;
-  notes?: string;
+  color: string;
 }
 
-export interface Place {
+export interface Transaction {
   id: string;
-  name: string;
-  time: string;
-  attractions: Attraction[];
-  locationLink?: string;
-  notes?: string;
-}
-
-export interface Expense {
-  id: string;
-  description: string;
+  type: string;
+  store: string;
+  storeKey: string;
   amount: number;
   currency: string;
-  category: string;
-  date: string;
-  placeId?: string;
-}
-
-export interface Ticket {
-  id: string;
-  title: string;
-  description?: string;
-  imageUrl?: string;
-  placeId?: string;
-  date: string;
-  fileName?: string;
-  fileMime?: string;
-  hasFile?: boolean;
-}
-
-export interface Day {
-  id: string;
-  date: string;
-  title: string;
-  places: Place[];
-}
-
-export interface Trip {
-  id: string;
-  name: string;
-  destination?: string;
-  coverTone?: 'amber' | 'teal' | 'rose' | 'slate';
-  days: Day[];
-  expenses: Expense[];
-  tickets: Ticket[];
+  balance?: number;
+  card?: string;
+  paymentMethod?: string;
+  date: string; // ISO
+  raw: string;
+  categoryId: CategoryId | null;
   createdAt: string;
-  updatedAt: string;
 }
+
+/** Normalized store name → category id */
+export type StoreRules = Record<string, CategoryId>;
 
 export interface AppData {
-  trips: Trip[];
-  activeTripId: string | null;
-  theme: 'dark' | 'light';
+  transactions: Transaction[];
+  categories: Category[];
+  storeRules: StoreRules;
+  version: 1;
 }
 
-export type Tab = 'timeline' | 'tickets' | 'expenses';
+export type Tab = 'home' | 'transactions' | 'import' | 'categories';
