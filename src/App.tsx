@@ -13,8 +13,9 @@ import {
 } from 'lucide-react';
 import type { AppData, Category, Tab, Transaction } from './types';
 import { loadAppData, saveAppData } from './storage';
-import { formatImportNote, importMessageBodies } from './import/applyImport';
+import { formatImportNote, importMessageBodies, importPartials } from './import/applyImport';
 import { extractMessageBodies } from './import/smsBackup';
+import { parseCsvText, parseSpreadsheetBuffer } from './import/spreadsheet';
 import { canReadDeviceSms, readAlrajhiFromDevice } from './sms/deviceInbox';
 import { formatSar, formatWhen, isSameMonth } from './utils/format';
 
@@ -116,26 +117,33 @@ export default function App() {
     setPickingFor(null);
   }
 
+  function finishImport(
+    result: ReturnType<typeof importPartials>,
+    meta?: { scanned?: number; source?: string; skippedExtra?: number }
+  ) {
+    setData(result.next);
+    setImportNote(
+      formatImportNote({
+        ...result.stats,
+        skipped: result.stats.skipped + (meta?.skippedExtra ?? 0),
+        scanned: meta?.scanned,
+        source: meta?.source,
+      })
+    );
+    setImportText('');
+    if (result.stats.added > 0) setTab('transactions');
+  }
+
   function applyBodies(
     bodies: string[],
     meta?: { scanned?: number; source?: string }
   ) {
     if (!data) return;
     if (bodies.length === 0) {
-      setImportNote('No Alrajhi transactions found to import.');
+      setImportNote('No expense transactions found to import.');
       return;
     }
-    const { next, stats } = importMessageBodies(data, bodies);
-    setData(next);
-    setImportNote(
-      formatImportNote({
-        ...stats,
-        scanned: meta?.scanned,
-        source: meta?.source,
-      })
-    );
-    setImportText('');
-    if (stats.added > 0) setTab('transactions');
+    finishImport(importMessageBodies(data, bodies), meta);
   }
 
   function handleImport() {
@@ -147,14 +155,46 @@ export default function App() {
     });
   }
 
-  async function handleBackupFile(file: File) {
+  function isSpreadsheetFile(file: File): boolean {
+    const name = file.name.toLowerCase();
+    return (
+      name.endsWith('.xlsx') ||
+      name.endsWith('.xls') ||
+      name.endsWith('.csv') ||
+      file.type.includes('sheet') ||
+      file.type === 'text/csv'
+    );
+  }
+
+  async function handleImportFile(file: File) {
     setImportBusy(true);
     setImportNote(null);
     try {
+      if (!data) return;
+
+      if (isSpreadsheetFile(file)) {
+        const result = file.name.toLowerCase().endsWith('.csv')
+          ? await parseCsvText(await file.text())
+          : await parseSpreadsheetBuffer(await file.arrayBuffer());
+
+        if (result.transactions.length === 0) {
+          setImportNote(
+            'No expense rows found. Use a sheet with Date, Description, and Debit/Amount columns.'
+          );
+          return;
+        }
+
+        finishImport(importPartials(data, result.transactions), {
+          scanned: result.scanned,
+          skippedExtra: result.skipped,
+          source: `Excel/CSV · ${file.name}`,
+        });
+        return;
+      }
+
       const text = await file.text();
       const extracted = extractMessageBodies(text);
       if (extracted.source !== 'xml') {
-        // Still try plain text dumps saved as .txt
         applyBodies(extracted.bodies, { source: file.name });
       } else {
         applyBodies(extracted.bodies, {
@@ -163,7 +203,9 @@ export default function App() {
         });
       }
     } catch {
-      setImportNote('Could not read that file. Use an SMS Backup & Restore XML export.');
+      setImportNote(
+        'Could not read that file. Try an Excel (.xlsx), CSV, or SMS Backup XML export.'
+      );
     } finally {
       setImportBusy(false);
     }
@@ -269,7 +311,7 @@ export default function App() {
           deviceSmsAvailable={deviceSmsAvailable}
           onChange={setImportText}
           onImport={handleImport}
-          onBackupFile={handleBackupFile}
+          onImportFile={handleImportFile}
           onReadDevice={handleReadDeviceSms}
           onUseSample={() => {
             setImportText(SAMPLE_SMS);
@@ -528,7 +570,7 @@ function ImportView({
   deviceSmsAvailable,
   onChange,
   onImport,
-  onBackupFile,
+  onImportFile,
   onReadDevice,
   onUseSample,
   storeRuleCount,
@@ -539,7 +581,7 @@ function ImportView({
   deviceSmsAvailable: boolean;
   onChange: (v: string) => void;
   onImport: () => void;
-  onBackupFile: (file: File) => void;
+  onImportFile: (file: File) => void;
   onReadDevice: () => void;
   onUseSample: () => void;
   storeRuleCount: number;
@@ -548,68 +590,66 @@ function ImportView({
 
   function onFileChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
-    if (file) onBackupFile(file);
+    if (file) onImportFile(file);
     e.target.value = '';
   }
 
   return (
     <div className="px-4 pt-5">
-      <h1 className="brand text-2xl font-extrabold">Import SMS</h1>
+      <h1 className="brand text-2xl font-extrabold">Import</h1>
       <p className="mt-1 text-sm leading-relaxed text-muted">
-        Bulk-import Alrajhi messages. Store rules you already set ({storeRuleCount}) apply
-        automatically.
+        Best for many transactions: upload your Alrajhi Excel/CSV export. Store rules (
+        {storeRuleCount}) apply automatically.
       </p>
 
       <div className="mt-4 space-y-2">
-        {deviceSmsAvailable ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onReadDevice}
-            className="flex w-full items-center gap-3 rounded-2xl bg-ink px-4 py-3.5 text-left text-mist disabled:opacity-60"
-          >
-            <Smartphone size={18} className="shrink-0 text-brass" />
-            <span>
-              <span className="block text-sm font-semibold">Read phone inbox</span>
-              <span className="block text-xs text-mist/70">
-                Asks for SMS permission, then imports Alrajhi transactions
-              </span>
-            </span>
-          </button>
-        ) : (
-          <div className="panel px-4 py-3 text-xs leading-relaxed text-muted">
-            Direct inbox reading needs the Android app build (iOS and browsers cannot access SMS).
-            For hundreds of messages now: export with{' '}
-            <span className="font-semibold text-ink">SMS Backup &amp; Restore</span>, then import
-            the XML file below.
-          </div>
-        )}
-
         <button
           type="button"
           disabled={busy}
           onClick={() => fileRef.current?.click()}
-          className="flex w-full items-center gap-3 rounded-2xl border border-[var(--line)] bg-white/80 px-4 py-3.5 text-left disabled:opacity-60"
+          className="flex w-full items-center gap-3 rounded-2xl bg-ink px-4 py-3.5 text-left text-mist disabled:opacity-60"
         >
-          <FileUp size={18} className="shrink-0 text-leaf" />
+          <FileUp size={18} className="shrink-0 text-brass" />
           <span>
-            <span className="block text-sm font-semibold text-ink">Import SMS backup file</span>
-            <span className="block text-xs text-muted">
-              XML from SMS Backup &amp; Restore — filters Alrajhi automatically
+            <span className="block text-sm font-semibold">Import Excel / CSV</span>
+            <span className="block text-xs text-mist/70">
+              Alrajhi statement export — Date, Description, Debit columns
             </span>
           </span>
         </button>
         <input
           ref={fileRef}
           type="file"
-          accept=".xml,text/xml,application/xml,.txt,text/plain"
+          accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,.xml,text/xml,application/xml,.txt,text/plain"
           className="hidden"
           onChange={onFileChange}
         />
+
+        {deviceSmsAvailable ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onReadDevice}
+            className="flex w-full items-center gap-3 rounded-2xl border border-[var(--line)] bg-white/80 px-4 py-3.5 text-left disabled:opacity-60"
+          >
+            <Smartphone size={18} className="shrink-0 text-leaf" />
+            <span>
+              <span className="block text-sm font-semibold text-ink">Read phone inbox</span>
+              <span className="block text-xs text-muted">
+                Android SMS permission — imports Alrajhi messages
+              </span>
+            </span>
+          </button>
+        ) : (
+          <div className="panel px-4 py-3 text-xs leading-relaxed text-muted">
+            Excel works on iPhone and Android. SMS inbox reading is Android-app only; you can also
+            upload an SMS Backup XML with the same file picker.
+          </div>
+        )}
       </div>
 
       <p className="mt-5 text-xs font-semibold uppercase tracking-[0.12em] text-muted">
-        Or paste messages
+        Or paste SMS
       </p>
       <textarea
         value={text}

@@ -14,31 +14,27 @@ export interface ImportStats {
   source?: string;
 }
 
-export function importMessageBodies(
+type PartialTx = Omit<Transaction, 'id' | 'categoryId' | 'createdAt'>;
+
+export function importPartials(
   data: AppData,
-  bodies: string[]
+  partials: PartialTx[]
 ): { next: AppData; stats: ImportStats } {
   const existing = new Set(data.transactions.map((t) => transactionFingerprint(t)));
   let added = 0;
   let duplicates = 0;
-  let skipped = 0;
   const nextTx: Transaction[] = [];
 
-  for (const body of bodies) {
-    if (!body.trim()) continue;
-    const { transactions, skipped: miss } = parseAlrajhiMessages(body);
-    skipped += miss;
-    for (const partial of transactions) {
-      const fp = transactionFingerprint(partial);
-      if (existing.has(fp)) {
-        duplicates += 1;
-        continue;
-      }
-      existing.add(fp);
-      const categoryId = data.storeRules[partial.storeKey] ?? null;
-      nextTx.push(toTransaction(partial, categoryId));
-      added += 1;
+  for (const partial of partials) {
+    const fp = transactionFingerprint(partial);
+    if (existing.has(fp)) {
+      duplicates += 1;
+      continue;
     }
+    existing.add(fp);
+    const categoryId = data.storeRules[partial.storeKey] ?? null;
+    nextTx.push(toTransaction(partial, categoryId));
+    added += 1;
   }
 
   const next: AppData = {
@@ -51,15 +47,36 @@ export function importMessageBodies(
     stats: {
       added,
       duplicates,
-      skipped,
+      skipped: 0,
       autoTagged: nextTx.filter((t) => t.categoryId).length,
     },
   };
 }
 
+export function importMessageBodies(
+  data: AppData,
+  bodies: string[]
+): { next: AppData; stats: ImportStats } {
+  const partials: PartialTx[] = [];
+  let skipped = 0;
+
+  for (const body of bodies) {
+    if (!body.trim()) continue;
+    const { transactions, skipped: miss } = parseAlrajhiMessages(body);
+    skipped += miss;
+    partials.push(...transactions);
+  }
+
+  const result = importPartials(data, partials);
+  return {
+    next: result.next,
+    stats: { ...result.stats, skipped: skipped + result.stats.skipped },
+  };
+}
+
 export function formatImportNote(stats: ImportStats): string {
   if (stats.added === 0 && stats.duplicates === 0) {
-    return 'No Alrajhi transactions found to import.';
+    return 'No expense transactions found to import.';
   }
   return (
     `Imported ${stats.added} transaction${stats.added === 1 ? '' : 's'}` +
@@ -70,9 +87,9 @@ export function formatImportNote(stats: ImportStats): string {
       ? ` · ${stats.duplicates} duplicate${stats.duplicates === 1 ? '' : 's'} skipped`
       : '') +
     (stats.skipped
-      ? ` · ${stats.skipped} block${stats.skipped === 1 ? '' : 's'} skipped`
+      ? ` · ${stats.skipped} row${stats.skipped === 1 ? '' : 's'} skipped`
       : '') +
-    (stats.scanned != null ? ` · scanned ${stats.scanned} SMS` : '') +
+    (stats.scanned != null ? ` · scanned ${stats.scanned}` : '') +
     (stats.source ? ` (${stats.source})` : '') +
     '.'
   );
