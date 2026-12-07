@@ -4,11 +4,12 @@ Mobile-first expense tracker for Alrajhi bank SMS. Import transactions in bulk, 
 
 ## Import options
 
-1. **SMS backup file (works now in the browser)** — On Android, use [SMS Backup & Restore](https://play.google.com/store/apps/details?id=com.riteshsahu.SMSBackupRestore), export XML, then **Import → Import SMS backup file**. Masarif keeps Alrajhi messages only.
-2. **Android inbox reading** — Build/install the Capacitor Android app. Import shows **Read phone inbox**, asks for SMS permission, and pulls Alrajhi transactions automatically.
-3. **Paste** — Still available for a few messages.
+1. **Excel / CSV (recommended)** — Export transactions from Alrajhi, then **Import → Import Excel / CSV**. Looks for Date, Description, Debit/Amount (English or Arabic headers). Debits become expenses; credits are skipped. Store names are derived from the description for category memory.
+2. **SMS backup XML** — Same file picker accepts SMS Backup & Restore exports.
+3. **Android inbox reading** — Capacitor Android app: **Read phone inbox**.
+4. **Paste** — For a few SMS messages.
 
-Browsers and iOS cannot read SMS. Direct inbox access is Android-only.
+Browsers and iOS cannot read SMS. Excel import works everywhere.
 
 ## Run (web)
 
