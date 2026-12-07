@@ -1,9 +1,11 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  FileUp,
   Home,
   List,
   Plus,
+  Smartphone,
   Tag,
   Trash2,
   Upload,
@@ -11,11 +13,9 @@ import {
 } from 'lucide-react';
 import type { AppData, Category, Tab, Transaction } from './types';
 import { loadAppData, saveAppData } from './storage';
-import {
-  parseAlrajhiMessages,
-  toTransaction,
-  transactionFingerprint,
-} from './parser/alrajhi';
+import { formatImportNote, importMessageBodies } from './import/applyImport';
+import { extractMessageBodies } from './import/smsBackup';
+import { canReadDeviceSms, readAlrajhiFromDevice } from './sms/deviceInbox';
 import { formatSar, formatWhen, isSameMonth } from './utils/format';
 
 const SAMPLE_SMS = `PoS purchase
@@ -34,6 +34,8 @@ export default function App() {
   const [tab, setTab] = useState<Tab>('home');
   const [importText, setImportText] = useState('');
   const [importNote, setImportNote] = useState<string | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const [deviceSmsAvailable] = useState(() => canReadDeviceSms());
   const [pickingFor, setPickingFor] = useState<Transaction | null>(null);
   const [newCategoryName, setNewCategoryName] = useState('');
   const [filterCategory, setFilterCategory] = useState<string>('all');
@@ -114,54 +116,81 @@ export default function App() {
     setPickingFor(null);
   }
 
-  function handleImport() {
+  function applyBodies(
+    bodies: string[],
+    meta?: { scanned?: number; source?: string }
+  ) {
     if (!data) return;
-    const { transactions: parsed, skipped } = parseAlrajhiMessages(importText);
-    if (parsed.length === 0) {
-      setImportNote(
-        skipped > 0
-          ? 'Could not parse any Alrajhi messages. Check the format and try again.'
-          : 'Paste one or more Alrajhi bank SMS messages first.'
-      );
+    if (bodies.length === 0) {
+      setImportNote('No Alrajhi transactions found to import.');
       return;
     }
-
-    const existing = new Set(
-      data.transactions.map((t) => transactionFingerprint(t))
-    );
-    let added = 0;
-    let duplicates = 0;
-    const nextTx: Transaction[] = [];
-
-    for (const partial of parsed) {
-      const fp = transactionFingerprint(partial);
-      if (existing.has(fp)) {
-        duplicates += 1;
-        continue;
-      }
-      existing.add(fp);
-      const categoryId = data.storeRules[partial.storeKey] ?? null;
-      nextTx.push(toTransaction(partial, categoryId));
-      added += 1;
-    }
-
-    if (added > 0) {
-      update((prev) => ({
-        ...prev,
-        transactions: [...nextTx, ...prev.transactions],
-      }));
-    }
-
-    const autoTagged = nextTx.filter((t) => t.categoryId).length;
+    const { next, stats } = importMessageBodies(data, bodies);
+    setData(next);
     setImportNote(
-      `Imported ${added} transaction${added === 1 ? '' : 's'}` +
-        (autoTagged ? ` · ${autoTagged} auto-categorized from store rules` : '') +
-        (duplicates ? ` · ${duplicates} duplicate${duplicates === 1 ? '' : 's'} skipped` : '') +
-        (skipped ? ` · ${skipped} block${skipped === 1 ? '' : 's'} skipped` : '') +
-        '.'
+      formatImportNote({
+        ...stats,
+        scanned: meta?.scanned,
+        source: meta?.source,
+      })
     );
     setImportText('');
-    if (added > 0) setTab('transactions');
+    if (stats.added > 0) setTab('transactions');
+  }
+
+  function handleImport() {
+    if (!data) return;
+    const extracted = extractMessageBodies(importText);
+    applyBodies(extracted.bodies, {
+      scanned: extracted.scanned,
+      source: extracted.source === 'xml' ? 'SMS backup file' : 'paste',
+    });
+  }
+
+  async function handleBackupFile(file: File) {
+    setImportBusy(true);
+    setImportNote(null);
+    try {
+      const text = await file.text();
+      const extracted = extractMessageBodies(text);
+      if (extracted.source !== 'xml') {
+        // Still try plain text dumps saved as .txt
+        applyBodies(extracted.bodies, { source: file.name });
+      } else {
+        applyBodies(extracted.bodies, {
+          scanned: extracted.scanned,
+          source: 'SMS backup XML',
+        });
+      }
+    } catch {
+      setImportNote('Could not read that file. Use an SMS Backup & Restore XML export.');
+    } finally {
+      setImportBusy(false);
+    }
+  }
+
+  async function handleReadDeviceSms() {
+    setImportBusy(true);
+    setImportNote(null);
+    try {
+      const { messages, permission } = await readAlrajhiFromDevice({ maxCount: 3000 });
+      if (permission !== 'granted') {
+        setImportNote('SMS permission was denied. Allow SMS access to import Alrajhi messages.');
+        return;
+      }
+      applyBodies(
+        messages.map((m) => m.body),
+        { scanned: messages.length, source: 'phone inbox' }
+      );
+    } catch (err) {
+      setImportNote(
+        err instanceof Error
+          ? err.message
+          : 'Could not read SMS from this device.'
+      );
+    } finally {
+      setImportBusy(false);
+    }
   }
 
   function addCategory(e: FormEvent) {
@@ -236,8 +265,12 @@ export default function App() {
         <ImportView
           text={importText}
           note={importNote}
+          busy={importBusy}
+          deviceSmsAvailable={deviceSmsAvailable}
           onChange={setImportText}
           onImport={handleImport}
+          onBackupFile={handleBackupFile}
+          onReadDevice={handleReadDeviceSms}
           onUseSample={() => {
             setImportText(SAMPLE_SMS);
             setImportNote(null);
@@ -491,52 +524,116 @@ function TransactionsView({
 function ImportView({
   text,
   note,
+  busy,
+  deviceSmsAvailable,
   onChange,
   onImport,
+  onBackupFile,
+  onReadDevice,
   onUseSample,
   storeRuleCount,
 }: {
   text: string;
   note: string | null;
+  busy: boolean;
+  deviceSmsAvailable: boolean;
   onChange: (v: string) => void;
   onImport: () => void;
+  onBackupFile: (file: File) => void;
+  onReadDevice: () => void;
   onUseSample: () => void;
   storeRuleCount: number;
 }) {
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  function onFileChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (file) onBackupFile(file);
+    e.target.value = '';
+  }
+
   return (
     <div className="px-4 pt-5">
       <h1 className="brand text-2xl font-extrabold">Import SMS</h1>
       <p className="mt-1 text-sm leading-relaxed text-muted">
-        Copy Alrajhi bank messages from your phone and paste them here. Stores you have categorized
-        before ({storeRuleCount} rule{storeRuleCount === 1 ? '' : 's'}) are applied automatically.
+        Bulk-import Alrajhi messages. Store rules you already set ({storeRuleCount}) apply
+        automatically.
       </p>
 
-      <div className="panel mt-4 px-4 py-3 text-xs leading-relaxed text-muted">
-        Browsers cannot read SMS directly. On Android you can long-press a message → Copy, or forward
-        several into Notes and paste the batch below.
+      <div className="mt-4 space-y-2">
+        {deviceSmsAvailable ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onReadDevice}
+            className="flex w-full items-center gap-3 rounded-2xl bg-ink px-4 py-3.5 text-left text-mist disabled:opacity-60"
+          >
+            <Smartphone size={18} className="shrink-0 text-brass" />
+            <span>
+              <span className="block text-sm font-semibold">Read phone inbox</span>
+              <span className="block text-xs text-mist/70">
+                Asks for SMS permission, then imports Alrajhi transactions
+              </span>
+            </span>
+          </button>
+        ) : (
+          <div className="panel px-4 py-3 text-xs leading-relaxed text-muted">
+            Direct inbox reading needs the Android app build (iOS and browsers cannot access SMS).
+            For hundreds of messages now: export with{' '}
+            <span className="font-semibold text-ink">SMS Backup &amp; Restore</span>, then import
+            the XML file below.
+          </div>
+        )}
+
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => fileRef.current?.click()}
+          className="flex w-full items-center gap-3 rounded-2xl border border-[var(--line)] bg-white/80 px-4 py-3.5 text-left disabled:opacity-60"
+        >
+          <FileUp size={18} className="shrink-0 text-leaf" />
+          <span>
+            <span className="block text-sm font-semibold text-ink">Import SMS backup file</span>
+            <span className="block text-xs text-muted">
+              XML from SMS Backup &amp; Restore — filters Alrajhi automatically
+            </span>
+          </span>
+        </button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".xml,text/xml,application/xml,.txt,text/plain"
+          className="hidden"
+          onChange={onFileChange}
+        />
       </div>
 
+      <p className="mt-5 text-xs font-semibold uppercase tracking-[0.12em] text-muted">
+        Or paste messages
+      </p>
       <textarea
         value={text}
         onChange={(e) => onChange(e.target.value)}
         placeholder={`Paste messages like:\n\n${SAMPLE_SMS}`}
-        className="mt-4 min-h-[240px] w-full resize-y rounded-2xl border border-[var(--line)] bg-white/80 px-4 py-3 text-sm leading-relaxed outline-none ring-brass/40 focus:ring-2"
+        className="mt-2 min-h-[180px] w-full resize-y rounded-2xl border border-[var(--line)] bg-white/80 px-4 py-3 text-sm leading-relaxed outline-none ring-brass/40 focus:ring-2"
         spellCheck={false}
       />
 
       <div className="mt-3 flex gap-2">
         <button
           type="button"
+          disabled={busy}
           onClick={onImport}
-          className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-ink px-4 py-3 text-sm font-semibold text-mist"
+          className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-ink px-4 py-3 text-sm font-semibold text-mist disabled:opacity-60"
         >
           <Check size={16} />
           Parse & import
         </button>
         <button
           type="button"
+          disabled={busy}
           onClick={onUseSample}
-          className="rounded-2xl border border-[var(--line)] bg-white/70 px-4 py-3 text-sm font-semibold text-ink"
+          className="rounded-2xl border border-[var(--line)] bg-white/70 px-4 py-3 text-sm font-semibold text-ink disabled:opacity-60"
         >
           Sample
         </button>
